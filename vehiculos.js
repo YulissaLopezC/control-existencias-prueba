@@ -209,7 +209,7 @@ function pFicha(v) {
     <div class="card"><div class="veh-sec">Fotos (${fs.length})</div>
       ${fs.length ? `<div class="veh-miniaturas veh-fotos">${fs.map(f => `<button type="button" class="veh-mini-foto" data-foto="${esc(f.id)}" data-foto-tit="${esc(f.tit)}" data-mini="${esc(f.id)}"><span>${esc(f.txt)}</span></button>`).join('')}</div>`
         : `<p class="small" style="margin:0">${MODO !== 'real' ? 'En modo prueba no se guardan fotos.' : 'Sin fotos.'}</p>`}</div>
-    ${r.tipo === 'taller' ? `<button type="button" class="btn veh-pdf" data-veh-pdf="${esc(r.id)}">🖨️ Ver PDF / Imprimir</button>` : ''}`;
+    ${r.tipo === 'taller' ? `<button type="button" class="btn veh-pdf" data-veh-pdf="${esc(r.id)}">📄 Ver hoja / PDF</button>` : ''}`;
 }
 // Las miniaturas se rellenan cuando llega cada foto (la primera vez se piden al script).
 function cargarMiniaturas() {
@@ -255,32 +255,46 @@ function pTal(v) {
       ${campo('pers', `Persona que entrega el vehículo ${req('Obligatorio')}`, 'maxlength="60" autocomplete="off"')}
       ${foto('fir', 'Foto de la firma de entrega', true)}
       ${pie}
-      <button type="button" class="btn veh-verde" data-veh-tal-guardar ${T.enviando ? 'disabled' : ''}>${T.enviando ? 'Guardando…' : '🖨️ Guardar e imprimir / PDF'}</button>
+      <button type="button" class="btn veh-verde" data-veh-tal-guardar ${T.enviando ? 'disabled' : ''}>${T.enviando ? 'Guardando…' : '💾 Guardar y ver hoja'}</button>
     </div>`;
 }
 
-// Hoja de recepción para imprimir o «Guardar como PDF» (la imprime el propio navegador).
-async function imprimirTaller(r, v, locales = {}) {
+// Hoja de recepción: primero se ve dentro de la app (vista previa a pantalla completa) y desde ahí
+// se imprime o se guarda en PDF con el navegador. Al cerrar, la hoja se quita.
+async function abrirHoja(r, v, locales = {}) {
+  cerrarHoja();
+  const el = document.createElement('div');
+  el.id = 'veh-print'; el.className = 'abierta';
+  el.setAttribute('role', 'dialog'); el.setAttribute('aria-modal', 'true'); el.setAttribute('aria-label', 'Hoja de recepción en taller');
+  el.innerHTML = `<div class="vp-barra vp-arriba"><b>Hoja de recepción</b><button type="button" class="vp-x" data-veh-hoja-cerrar aria-label="Cerrar">✕</button></div>
+    <div class="vp-hoja"><p class="vp-cargando">Preparando la hoja…</p></div>
+    <div class="vp-barra vp-abajo"><button type="button" class="btn veh-verde" data-veh-hoja-imprimir disabled>🖨️ Imprimir / Guardar PDF</button><button type="button" class="btn ghost" data-veh-hoja-cerrar>Cerrar</button></div>`;
+  document.body.appendChild(el); document.body.classList.add('veh-hoja-abierta');
   const fs = fotosCon(r, v);
   const urls = await Promise.all(fs.map(f => (locales[f.rol] ? Promise.resolve(locales[f.rol]) : urlFoto(f.id)).catch(() => null)));
+  if (!el.isConnected) return;
   const D = datosDe(r);
-  // La hoja solo existe mientras se imprime y va oculta en pantalla (aunque el navegador tuviera los estilos viejos).
-  let el = document.getElementById('veh-print');
-  if (!el) { el = document.createElement('div'); el.id = 'veh-print'; el.hidden = true; el.style.display = 'none'; document.body.appendChild(el); }
-  el.innerHTML = `<div class="vp-cab"><div><b>Distribuciones Antonio Viña</b><span>Hoja de recepción en taller</span></div><div class="vp-f">${esc(fmtFecha(r.fechaVisita || r.fecha))}<br>${esc(r.hora || hora(r.ts))}</div></div>
+  el.querySelector('.vp-hoja').innerHTML = `<div class="vp-cab"><div><b>Distribuciones Antonio Viña</b><span>Hoja de recepción en taller</span></div><div class="vp-f">${esc(fmtFecha(r.fechaVisita || r.fecha))}<br>${esc(r.hora || hora(r.ts))}</div></div>
     <h1>${esc(v.modelo)} · ${esc(v.matricula)}</h1>
     ${D.secs.map(([t, f]) => `<h2>${esc(t)}</h2><table>${f.map(([k, val]) => `<tr><th>${esc(k)}</th><td>${esc(val || '—')}</td></tr>`).join('')}</table>`).join('')}
     ${D.txt ? `<h2>${esc(D.txt[0])}</h2><p>${esc(D.txt[1])}</p>` : ''}
-    ${fs.length ? `<h2>Fotos</h2><div class="vp-fotos">${fs.map((f, i) => urls[i] ? `<figure><img src="${urls[i]}" alt=""><figcaption>${esc(f.txt)}</figcaption></figure>` : `<figure class="vp-sin"><figcaption>${esc(f.txt)} (no se pudo cargar)</figcaption></figure>`).join('')}</div>` : ''}
+    ${fs.length ? `<h2>Fotos</h2><div class="vp-fotos">${fs.map((f, i) => urls[i] ? `<figure><img src="${urls[i]}" alt="${esc(f.txt)}"><figcaption>${esc(f.txt)}</figcaption></figure>` : `<figure class="vp-sin"><figcaption>${esc(f.txt)} (no se pudo cargar)</figcaption></figure>`).join('')}</div>` : ''}
     <p class="vp-pie">Registrado en la app por ${esc(r.nombre || '')} · ${esc(cuando(r.ts))}</p>`;
   await Promise.all([...el.querySelectorAll('img')].map(i => i.complete ? null : new Promise(ok => { i.onload = i.onerror = ok; })));
+  const b = el.querySelector('[data-veh-hoja-imprimir]'); if (b) b.disabled = false;
+}
+function cerrarHoja() {
+  const el = document.getElementById('veh-print'); if (el) el.remove();
+  document.body.classList.remove('veh-hoja-abierta', 'veh-imprimir');
+}
+function imprimirHoja() {
   document.body.classList.add('veh-imprimir');
-  const fin = () => { document.body.classList.remove('veh-imprimir'); removeEventListener('afterprint', fin); el.remove(); };
+  const fin = () => { document.body.classList.remove('veh-imprimir'); removeEventListener('afterprint', fin); };
   addEventListener('afterprint', fin);
   print();
-  // En algunos móviles «afterprint» no llega: se quita igualmente al volver a la app.
   setTimeout(() => addEventListener('focus', fin, { once: true }), 500);
 }
+addEventListener('keydown', e => { if (e.key === 'Escape' && document.getElementById('veh-print')) cerrarHoja(); });
 
 /* ================= Oficina → Vehículos ================= */
 export function renderAdmin(el) { elAdmin = el; pintarAdmin(); }
@@ -420,7 +434,7 @@ async function guardarTal() {
       motivo: T.motivo.trim(), det: T.det.trim(), docu: T.docu, num: T.num.trim(), pers: T.pers.trim(), fotos, fecha: ctx.hoy(), nombre: f.nombre, uid: f.uid, ts: f.ts };
     await setDoc(doc(db, 'vehiculos', v.id, 'registros', id), r);
     limpiarTal(real); ficha = id; pant = 'ficha'; pintar(); scrollTo(0, 0); ctx.toast('Recepción en taller guardada');
-    imprimirTaller({ ...r, id }, v, locales);
+    abrirHoja({ ...r, id }, v, locales);
   } catch (e) { console.error(e); tal.error = msgError(e); }
   finally { tal.enviando = false; if (pant === 'tal') pintar(); }
 }
@@ -443,7 +457,7 @@ async function guardarRep() {
 
 /* ================= eventos ================= */
 function clic(e) {
-  const t = e.target.closest('[data-veh-sel],[data-veh-ir],[data-veh-pronto],[data-veh-borrar],[data-veh-quitar],[data-veh-guardar],[data-veh-revisar],[data-veh-cargar],[data-veh-cancelar],[data-veh-anadir],[data-veh-editar],[data-veh-ed-ok],[data-veh-ed-no],[data-veh-activo],[data-veh-man],[data-veh-man-quitar],[data-veh-man-guardar],[data-veh-ficha],[data-veh-pdf],[data-veh-tal-sig],[data-veh-tal-paso],[data-veh-tal-quitar],[data-veh-tal-guardar]');
+  const t = e.target.closest('[data-veh-sel],[data-veh-ir],[data-veh-pronto],[data-veh-borrar],[data-veh-quitar],[data-veh-guardar],[data-veh-revisar],[data-veh-cargar],[data-veh-cancelar],[data-veh-anadir],[data-veh-editar],[data-veh-ed-ok],[data-veh-ed-no],[data-veh-activo],[data-veh-man],[data-veh-man-quitar],[data-veh-man-guardar],[data-veh-ficha],[data-veh-pdf],[data-veh-tal-sig],[data-veh-tal-paso],[data-veh-tal-quitar],[data-veh-tal-guardar],[data-veh-hoja-cerrar],[data-veh-hoja-imprimir]');
   if (!t) return;
   const d = t.dataset;
   if (d.vehSel) { sel = d.vehSel; suscribirRegistros(sel); pant = 'veh'; pintar(); scrollTo(0, 0); return; }
@@ -454,7 +468,9 @@ function clic(e) {
   if ('vehGuardar' in d) { guardarRep(); return; }
   if (d.vehMan) { const o = d.g === 'tal' ? tal : man; o[d.vehMan] = d.v; o.error = ''; pintar(); return; }
   if (d.vehFicha) { ficha = d.vehFicha; pant = 'ficha'; pintar(); scrollTo(0, 0); return; }
-  if (d.vehPdf) { const r = regs.find(x => x.id === d.vehPdf), v = vehs[sel]; if (r && v) { ctx.toast('Preparando la hoja…'); imprimirTaller(r, v).catch(e => { console.error(e); ctx.toast('No se pudo preparar la hoja'); }); } return; }
+  if (d.vehPdf) { const r = regs.find(x => x.id === d.vehPdf), v = vehs[sel]; if (r && v) abrirHoja(r, v).catch(e => { console.error(e); cerrarHoja(); ctx.toast('No se pudo preparar la hoja'); }); return; }
+  if ('vehHojaCerrar' in d) { cerrarHoja(); return; }
+  if ('vehHojaImprimir' in d) { imprimirHoja(); return; }
   if ('vehTalSig' in d) { tal.error = validarTal1(); if (!tal.error) tal.paso = 2; pintar(); scrollTo(0, 0); return; }
   if (d.vehTalPaso) { tal.paso = Number(d.vehTalPaso); tal.error = ''; pintar(); scrollTo(0, 0); return; }
   if (d.vehTalQuitar) { const k = d.vehTalQuitar; if (tal[k]) URL.revokeObjectURL(tal[k].url); tal[k] = null; pintar(); return; }
