@@ -116,6 +116,12 @@ function pRep(v) {
 const ultimoKm = () => regs.find(r => r.km);
 const hintKm = () => { const u = ultimoKm(); return u ? `<p class="hint" style="margin:0">Último registrado: ${fmtKm(u.km)} km (${esc(cuando(u.ts))}).</p>` : ''; };
 const req = t => `<span class="veh-req">${t}</span>`;
+// Botones de elegir (OK/Falta, No/Sí): el elegido se rellena (verde si es bueno, rojo si es malo) y lleva ✓;
+// el otro queda apagado. aria-pressed para lectores de pantalla.
+const seg = (campo, actual, ops) => `<div class="veh-seg${actual ? ' elegido' : ''}" role="group">${ops.map(([v, tono]) => {
+  const on = actual === v;
+  return `<button type="button" class="${on ? 'on ' + tono : ''}" aria-pressed="${on}" data-veh-man="${campo}" data-v="${v}">${on ? '✓ ' : ''}${v}</button>`;
+}).join('')}</div>`;
 function pMan(v) {
   const M = man, si = M.inc === 'Sí';
   return `${atras('veh', v.modelo)}<h2 class="veh-tit">Mantenimiento</h2><p class="veh-sub">${esc(v.modelo)} · ${esc(v.matricula)}</p>
@@ -124,14 +130,14 @@ function pMan(v) {
       ${hintKm()}
       <div class="veh-sep"></div>
       <span class="veh-lb">Documentación del vehículo ${req('Obligatorio')}</span>
-      <div class="veh-seg"><button type="button" class="${M.doc === 'OK' ? 'on' : ''}" data-veh-man="doc" data-v="OK">OK</button><button type="button" class="${M.doc === 'Falta' ? 'on mal' : ''}" data-veh-man="doc" data-v="Falta">Falta</button></div>
+      ${seg('doc', M.doc, [['OK', 'bien'], ['Falta', 'mal']])}
       <div class="veh-sep"></div>
       <span class="veh-lb">Limpieza ${req('Foto obligatoria')}</span>
       ${M.lim ? `<figure class="veh-foto"><img src="${M.lim.url}" alt="Foto de limpieza"><button type="button" data-veh-man-quitar="lim" aria-label="Quitar foto">✕</button></figure>`
         : `<label class="veh-camara">📷 Foto de limpieza<input type="file" accept="image/*" capture="environment" id="veh-man-lim" hidden></label>`}
       <div class="veh-sep"></div>
       <span class="veh-lb">¿Hay incidencias?</span>
-      <div class="veh-seg"><button type="button" class="${M.inc === 'No' ? 'on' : ''}" data-veh-man="inc" data-v="No">No</button><button type="button" class="${si ? 'on mal' : ''}" data-veh-man="inc" data-v="Sí">Sí</button></div>
+      ${seg('inc', M.inc, [['No', 'bien'], ['Sí', 'mal']])}
       ${si ? `<span class="veh-lb">Fotos de las incidencias ${req('Al menos 1')}</span>
         <div class="veh-miniaturas">${M.fotos.map((f, i) => `<figure><img src="${f.url}" alt="Incidencia ${i + 1}"><button type="button" data-veh-man-quitar="${i}" aria-label="Quitar foto ${i + 1}">✕</button></figure>`).join('')}
         ${M.fotos.length < MAX_INC ? `<label class="veh-mas" aria-label="Añadir foto">＋<input type="file" accept="image/*" capture="environment" id="veh-man-inc" hidden></label>` : ''}</div>
