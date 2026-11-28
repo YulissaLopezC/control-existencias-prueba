@@ -555,23 +555,36 @@ body.visor-abierto{overflow:hidden}
 .veh-pasos i.on{background:var(--accent)}
 .btn.veh-verde,.btn.veh-pdf{background:var(--ok);border-color:var(--ok);color:#fff}
 .btn.veh-pdf{width:100%}
+/* Hoja de recepción de taller: vista previa a pantalla completa y, al imprimir, solo la hoja */
 #veh-print{display:none}
+#veh-print.abierta{display:flex;flex-direction:column;position:fixed;inset:0;z-index:85;background:#5d6670}
+body.veh-hoja-abierta{overflow:hidden}
+#veh-print .vp-barra{display:flex;align-items:center;gap:8px;padding:10px 14px;background:var(--surface);color:var(--fg)}
+#veh-print .vp-arriba{justify-content:space-between;padding-top:calc(10px + env(safe-area-inset-top,0px));border-bottom:1px solid var(--line)}
+#veh-print .vp-abajo{padding-bottom:calc(10px + env(safe-area-inset-bottom,0px));border-top:1px solid var(--line)}
+#veh-print .vp-abajo .btn{flex:1}
+#veh-print .vp-x{width:38px;height:38px;border:0;border-radius:50%;background:var(--surface-2);color:var(--fg);font-size:1rem;cursor:pointer}
+#veh-print .vp-hoja{flex:1;overflow:auto;-webkit-overflow-scrolling:touch;margin:12px;padding:18px 16px;background:#fff;color:#000;font:11pt/1.4 Arial,Helvetica,sans-serif;border-radius:4px;box-shadow:0 4px 18px rgba(0,0,0,.35)}
+#veh-print .vp-cargando{color:#555;text-align:center;padding:30px 0}
+#veh-print .vp-cab{display:flex;justify-content:space-between;align-items:flex-start;gap:8px;border-bottom:2px solid #1d4e89;padding-bottom:6px;margin-bottom:10px}
+#veh-print .vp-cab b{display:block;font-size:14pt;color:#1d4e89}
+#veh-print .vp-cab span{color:#555}
+#veh-print .vp-f{text-align:right;color:#555}
+#veh-print h1{font-size:16pt;margin:0 0 8px;color:#000}
+#veh-print h2{font-size:10pt;text-transform:uppercase;letter-spacing:.05em;color:#1d4e89;margin:12px 0 4px}
+#veh-print table{width:100%;border-collapse:collapse}
+#veh-print th{width:38%;text-align:left;font-weight:normal;color:#555;padding:4px 6px;border-bottom:1px solid #ddd;vertical-align:top;background:none;text-transform:none;letter-spacing:0;font-size:11pt}
+#veh-print td{padding:4px 6px;border-bottom:1px solid #ddd;font-weight:bold;color:#000}
+#veh-print .vp-hoja p{color:#000}
+#veh-print .vp-fotos{display:grid;grid-template-columns:1fr 1fr;gap:8px}
+#veh-print figure{margin:0;break-inside:avoid}
+#veh-print img{width:100%;max-height:9cm;object-fit:contain;border:1px solid #ddd;background:#fff}
+#veh-print figcaption{font-size:9pt;color:#555}
+#veh-print .vp-pie{margin-top:14px;font-size:9pt;color:#777!important}
 @media print{
   body.veh-imprimir>*:not(#veh-print){display:none!important}
-  body.veh-imprimir #veh-print{display:block!important;color:#000;background:#fff;font:11pt/1.4 Arial,Helvetica,sans-serif;padding:0}
-  body.veh-imprimir{background:#fff!important;padding:0!important}
-  #veh-print .vp-cab{display:flex;justify-content:space-between;align-items:flex-start;border-bottom:2px solid #1d4e89;padding-bottom:6px;margin-bottom:10px}
-  #veh-print .vp-cab b{display:block;font-size:14pt;color:#1d4e89}
-  #veh-print .vp-cab span{color:#555}
-  #veh-print .vp-f{text-align:right;color:#555}
-  #veh-print h1{font-size:16pt;margin:0 0 8px}
-  #veh-print h2{font-size:10pt;text-transform:uppercase;letter-spacing:.05em;color:#1d4e89;margin:12px 0 4px}
-  #veh-print table{width:100%;border-collapse:collapse}
-  #veh-print th{width:38%;text-align:left;font-weight:normal;color:#555;padding:4px 6px;border-bottom:1px solid #ddd;vertical-align:top;background:none;text-transform:none;letter-spacing:0;font-size:11pt}
-  #veh-print td{padding:4px 6px;border-bottom:1px solid #ddd;font-weight:bold}
-  #veh-print .vp-fotos{display:grid;grid-template-columns:1fr 1fr;gap:8px}
-  #veh-print figure{margin:0;break-inside:avoid}
-  #veh-print img{width:100%;max-height:9cm;object-fit:contain;border:1px solid #ddd}
-  #veh-print figcaption{font-size:9pt;color:#555}
-  #veh-print .vp-pie{margin-top:14px;font-size:9pt;color:#777}
+  body.veh-imprimir{background:#fff!important;padding:0!important;overflow:visible!important}
+  body.veh-imprimir #veh-print{display:block!important;position:static!important;background:#fff!important}
+  body.veh-imprimir #veh-print .vp-barra{display:none!important}
+  body.veh-imprimir #veh-print .vp-hoja{margin:0;padding:0;box-shadow:none;border-radius:0;overflow:visible}
 }
