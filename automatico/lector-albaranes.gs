@@ -8,6 +8,9 @@
  *   La carpeta «Vehículos» es la de la propiedad CARPETA_VEHICULOS_ID si se pone; si no, el
  *   script la crea junto a la carpeta de albaranes (en la misma carpeta que la contiene).
  *   Cada vehículo se busca por su matrícula, así que cambiar el modelo no crea otra carpeta.
+ * Y los documentos de ALMACÉN (pedido original en PDF o foto, fotos de la recepción):
+ *   Almacén / Entradas / TGT / TGT-003 / TGT-003_Recepcion_AAAA-MM-DD_HHMMSS_p1.jpg
+ *   La carpeta «Almacén» es la de CARPETA_ALMACEN_ID si se pone; si no, se crea junto a la de albaranes.
  * Antes de guardar comprueba que quien envía ha entrado en la app (sesión de Firebase),
  * para que nadie de fuera pueda subir archivos.
  * También LEE el albarán con IA (EN PRUEBAS, con Gemini): recibe la lista de ese almacén,
@@ -24,6 +27,7 @@
  *   3. Configuración del proyecto (rueda) → Propiedades de la secuencia de comandos → Añadir:
  *        CARPETA_ID = el ID de la carpeta de Drive (lo que va después de /folders/ en su enlace)
         CARPETA_VEHICULOS_ID = (opcional) el ID de la carpeta «Vehículos»; si no se pone, se crea sola
+        CARPETA_ALMACEN_ID = (opcional) el ID de la carpeta «Almacén»; si no se pone, se crea sola
         GEMINI_API_KEY = la clave de Gemini (aistudio.google.com → Get API key). Nunca en el repo.
         GEMINI_MODELO = (opcional) el modelo de Gemini; si no se pone, gemini-flash-latest
         GEMINI_PENSAR = (opcional) cuánto «piensa» Gemini: minimal, low, medium o high; por defecto low
@@ -65,6 +69,9 @@ function doGet() {
  *  Foto de vehículo: { token, accion: 'vehiculo', fecha, matricula: '7863 MJR', modelo: 'Iveco',
  *                      tipo: 'Repostaje' | 'Taller' | 'Mantenimiento', paginas: ['<jpeg en base64>', ...] }
  *     → { ok: true, archivos: [{ id, nombre }] }
+ *  Almacén:          { token, accion: 'almacen', fecha, prov: 'TGT', num: 'TGT-003', tipo: 'Pedido' | 'Recepcion',
+ *                      archivos: [{ b64, mime: 'image/jpeg' | 'application/pdf' }, ...] }
+ *     → { ok: true, archivos: [{ id, nombre, mime }] }
  *  Ver una foto:     { token, accion: 'foto', id: '<id de Drive>' }
  *     → { ok: true, mime, b64, nombre }   Solo fotos de la carpeta de albaranes o de la de vehículos,
  *     así la app las enseña sin tener que compartir las carpetas de Drive.
@@ -81,6 +88,7 @@ function doPost(e) {
     const fecha = String(p.fecha || '');
     if (!/^\d{4}-\d{2}-\d{2}$/.test(fecha)) return json_({ ok: false, error: 'Fecha no válida.' });
     if (p.accion === 'vehiculo') return json_(guardarVehiculo_(p, fecha, uid));
+    if (p.accion === 'almacen') return json_(guardarAlmacen_(p, fecha, uid));
     const g = String(p.g || '').replace(/[^A-Za-z0-9 _.\-]/g, '').trim().slice(0, 40);
     if (!g) return json_({ ok: false, error: 'Almacén no válido.' });
     if (p.accion === 'leer') return json_(leer_(p, fecha, g));
@@ -151,32 +159,64 @@ function carpetaVehiculo_(mat, modelo, tipo) {
     lock.releaseLock();
   }
 }
-function raizVehiculos_() {
+function raizVehiculos_() { return raizHermana_('CARPETA_VEHICULOS_ID', 'Vehículos'); }
+function raizAlmacen_() { return raizHermana_('CARPETA_ALMACEN_ID', 'Almacén'); }
+// Carpeta de la propiedad indicada; si no está, se crea junto a la carpeta de albaranes (en la misma
+// carpeta que la contiene) y se recuerda para la próxima vez.
+function raizHermana_(prop, nombre) {
   const props = PropertiesService.getScriptProperties();
-  const id = (props.getProperty('CARPETA_VEHICULOS_ID') || '').trim();
+  const id = (props.getProperty(prop) || '').trim();
   if (id) return DriveApp.getFolderById(id);
-  // Sin propiedad: «Vehículos» junto a la carpeta de albaranes, y se recuerda para la próxima vez.
   const alb = DriveApp.getFolderById(carpetaId_());
   const padres = alb.getParents();
   const padre = padres.hasNext() ? padres.next() : DriveApp.getRootFolder();
-  const v = sub_(padre, 'Vehículos');
-  props.setProperty('CARPETA_VEHICULOS_ID', v.getId());
+  const v = sub_(padre, nombre);
+  props.setProperty(prop, v.getId());
   return v;
+}
+
+/* ---------- documentos de almacén ---------- */
+
+const TIPOS_ALM = ['Pedido', 'Recepcion'];
+const MIMES_ALM = { 'image/jpeg': 'jpg', 'application/pdf': 'pdf' };
+function guardarAlmacen_(p, fecha, uid) {
+  const prov = limpiar_(p.prov, 30).toUpperCase(), num = limpiar_(p.num, 40);
+  if (!prov || !num) return { ok: false, error: 'Proveedor o número de pedido no válido.' };
+  const tipo = TIPOS_ALM.indexOf(p.tipo) >= 0 ? p.tipo : null;
+  if (!tipo) return { ok: false, error: 'Tipo de documento no válido.' };
+  const lista = Array.isArray(p.archivos) ? p.archivos : [];
+  if (!lista.length) return { ok: false, error: 'No llegó ningún archivo.' };
+  if (lista.length > MAX_PAGINAS) return { ok: false, error: `Máximo ${MAX_PAGINAS} archivos.` };
+  const lock = LockService.getScriptLock();
+  lock.waitLock(20000);
+  let carpeta;
+  try { carpeta = sub_(sub_(sub_(raizAlmacen_(), 'Entradas'), prov), num); } finally { lock.releaseLock(); }
+  const hora = Utilities.formatDate(new Date(), ZONA, 'HHmmss');
+  const archivos = lista.map((a, i) => {
+    const mime = MIMES_ALM[a && a.mime] ? a.mime : 'image/jpeg';
+    const bytes = Utilities.base64Decode(String(a && a.b64 || '').replace(/^data:[^,]*,/, ''));
+    if (bytes.length > MAX_BYTES_PAGINA) throw new Error(`El archivo ${i + 1} es demasiado grande.`);
+    const nombre = `${num}_${tipo}_${fecha}_${hora}_p${i + 1}.${MIMES_ALM[mime]}`;
+    const f = carpeta.createFile(Utilities.newBlob(bytes, mime, nombre));
+    f.setDescription(`Almacén · ${tipo} · ${prov} ${num} · subido desde la app por ${uid}`);
+    return { id: f.getId(), nombre, mime };
+  });
+  return { ok: true, archivos };
 }
 
 /* ---------- ver fotos desde la app ---------- */
 
-// Devuelve una foto si está dentro de la carpeta de albaranes o de la de vehículos (hasta 4 niveles
+// Devuelve una foto o PDF si está dentro de la carpeta de albaranes, vehículos o almacén (hasta 5 niveles
 // por debajo). Nunca devuelve otros archivos del Drive.
 function verFoto_(p) {
   const id = String(p.id || '');
   if (!/^[A-Za-z0-9_-]{10,100}$/.test(id)) return { ok: false, error: 'Foto no válida.' };
   const permitidas = [carpetaId_()];
-  const veh = (PropertiesService.getScriptProperties().getProperty('CARPETA_VEHICULOS_ID') || '').trim();
-  if (veh) permitidas.push(veh);
+  const props = PropertiesService.getScriptProperties();
+  ['CARPETA_VEHICULOS_ID', 'CARPETA_ALMACEN_ID'].forEach(k => { const x = (props.getProperty(k) || '').trim(); if (x) permitidas.push(x); });
   let f;
   try { f = DriveApp.getFileById(id); } catch (e) { return { ok: false, error: 'No se encontró la foto en Drive.' }; }
-  if (!dentroDe_(f, permitidas, 4)) return { ok: false, error: 'Esa foto no es de la app.' };
+  if (!dentroDe_(f, permitidas, 5)) return { ok: false, error: 'Esa foto no es de la app.' };
   const blob = f.getBlob();
   return { ok: true, mime: blob.getContentType() || 'image/jpeg', b64: Utilities.base64Encode(blob.getBytes()), nombre: f.getName() };
 }
@@ -192,6 +232,7 @@ function probarCarpeta() {
   const raiz = DriveApp.getFolderById(carpetaId_());
   console.log('Carpeta OK: ' + raiz.getName());
   console.log('Carpeta de vehículos OK: ' + raizVehiculos_().getName());
+  console.log('Carpeta de almacén OK: ' + raizAlmacen_().getName());
 }
 
 /* ---------- lectura con IA ---------- */

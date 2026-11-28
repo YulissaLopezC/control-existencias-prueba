@@ -109,6 +109,17 @@ service cloud.firestore {
       }
     }
 
+    // Usuario de desarrollo (marca «dev» en su ficha): ve antes que nadie las funciones en pruebas.
+    function esDev() {
+      return conSesion() && get(/databases/$(database)/documents/usuarios/$(request.auth.uid)).data.get('dev', false) == true;
+    }
+    // Almacén (MAQUETA): pedidos de entrada. Solo usuarios «dev» de oficina. Un pedido terminado
+    // (recepción validada) ya no se cambia ni se borra.
+    match /almacen_pedidos/{id} {
+      allow read, create: if esOficina() && esDev();
+      allow update, delete: if esOficina() && esDev() && resource.data.estado != 'terminado';
+    }
+
     // Historial de cargas automáticas: lo ve oficina en la pestaña «Cargar».
     match /registro/{id} {
       allow read: if esOficina();
@@ -122,5 +133,6 @@ service cloud.firestore {
     match /prueba_registro/{doc=**} { allow read, write: if true; }
     match /prueba_proveedores/{doc=**} { allow read, write: if true; }
     match /prueba_vehiculos/{doc=**} { allow read, write: if true; }
+    match /prueba_almacen_pedidos/{doc=**} { allow read, write: if true; }
   }
 }

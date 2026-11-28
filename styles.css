@@ -588,3 +588,44 @@ body.veh-hoja-abierta{overflow:hidden}
   body.veh-imprimir #veh-print .vp-barra{display:none!important}
   body.veh-imprimir #veh-print .vp-hoja{margin:0;padding:0;box-shadow:none;border-radius:0;overflow:visible}
 }
+
+/* ---------- Almacén (maqueta, fase 1: Entradas) ---------- */
+#t-almacen{--tf:#3949ab;--tb:#e8eaf6}
+@media (prefers-color-scheme: dark){:root:not([data-theme="light"]) #t-almacen{--tf:#9fa8ff}}
+:root[data-theme="dark"] #t-almacen{--tf:#9fa8ff}
+#v-almacen{display:grid;gap:10px}
+.veh-big.alm-ent{background:#1f7a4d}.veh-big.alm-sal{background:#b4531a;opacity:.75}
+.btn.alm-nuevo,.btn.alm-ancho{width:100%}
+.alm-prov{border:1px solid var(--line);border-radius:10px;background:var(--surface);overflow:hidden;margin-bottom:8px}
+.alm-prov-h{display:flex;justify-content:space-between;align-items:center;width:100%;padding:11px 12px;border:0;background:none;color:var(--fg);font-weight:700;font-size:1rem;cursor:pointer;text-align:left}
+.alm-n{font-size:.75rem;font-weight:700;color:var(--warn);background:var(--warn-bg);border-radius:999px;padding:2px 9px}
+.alm-n.cero{color:var(--ok);background:var(--ok-bg)}
+.alm-ped{display:grid;grid-template-columns:1fr auto auto;gap:8px;align-items:center;width:100%;padding:10px 12px;border:0;border-top:1px solid var(--line);background:none;color:var(--fg);font-size:.95rem;text-align:left;cursor:pointer}
+.alm-ped small{color:var(--muted)}
+.alm-ped .car{color:var(--muted);font-size:1.2rem}
+.alm-est{font-size:.7rem;font-weight:700;text-transform:uppercase;letter-spacing:.04em;border-radius:999px;padding:2px 9px;white-space:nowrap}
+.alm-est.ab{background:var(--ok-bg);color:var(--ok)}.alm-est.te{background:var(--bad-bg);color:var(--bad)}
+.veh-cab .alm-est{align-self:center}
+.alm-pegar{font-family:ui-monospace,Menlo,monospace;font-size:.85rem;min-height:110px}
+.alm-arts{list-style:none;margin:0;padding:0;display:grid;gap:4px}
+.alm-arts li{display:grid;grid-template-columns:1fr auto auto;gap:8px;align-items:center;padding:6px 8px;border-radius:8px;background:var(--surface-2);font-size:.92rem}
+.alm-add{display:grid;grid-template-columns:1fr 64px 70px;gap:6px}
+.alm-pdf{display:flex;align-items:center;gap:8px;padding:8px 10px;border:1px solid var(--line);border-radius:8px;font-weight:600;overflow-wrap:anywhere}
+.alm-pdf .veh-mini{margin-left:auto}
+.alm-acc .btn{width:100%}
+.alm-foto-btn{display:flex!important;align-items:center;justify-content:center;cursor:pointer}
+.alm-fotos{margin-top:8px}
+.alm-lista{list-style:none;margin:0;padding:0;display:grid;gap:8px}
+.alm-it{display:grid;gap:7px;padding:10px 12px;border:1px solid var(--line);border-radius:10px;background:var(--surface)}
+.alm-it>b{font-size:1rem}
+.alm-c{color:var(--muted);font-size:.78rem}
+.alm-q{display:flex;align-items:center;justify-content:space-between;gap:10px;font-size:.92rem;color:var(--muted)}
+.alm-q b{color:var(--fg)}
+.alm-q label{display:flex;align-items:center;gap:6px;font-weight:600}
+.alm-rec{width:84px;text-align:center;font-weight:700}
+.alm-inc{display:grid;gap:4px;padding:8px;border-radius:8px;background:var(--warn-bg)}
+.alm-inc span{font-size:.82rem;font-weight:700;color:var(--warn)}
+.alm-ok{display:grid;gap:2px;background:var(--ok-bg);border-color:transparent}
+.alm-ok b{color:var(--ok);font-size:1.1rem}
+.alm-borrar{justify-self:center;border:0;background:none;color:var(--bad);font-weight:600;font-size:.88rem;text-decoration:underline;cursor:pointer;padding:6px}
+#veh-print .vp-check th{width:auto}

@@ -70,17 +70,28 @@ function conVehiculos(fn) {
     .catch(e => { console.error('vehiculos.js', e); vehCargando = null; toast('No se pudo abrir Vehículos'); });
   vehCargando.then(m => m && fn(m));
 }
+// Almacén (MAQUETA, fase 1: Entradas): solo usuarios «dev» de oficina; almacen.js solo se descarga para ellos.
+const verAlmacen = () => esOficina() && esDev();
+let alm = null, almCargando = null;
+function conAlmacen(fn) {
+  if (!verAlmacen()) return;
+  if (alm) { fn(alm); return; }
+  if (!almCargando) almCargando = import('./almacen.js?v=1').then(m => { m.initAlmacen({ firma, toast: t => toast(t), hoy }); alm = m; return m; })
+    .catch(e => { console.error('almacen.js', e); almCargando = null; toast('No se pudo abrir Almacén'); });
+  almCargando.then(m => m && fn(m));
+}
 const btnAlbaran = g => { if (!verAlbaran(g)) return ''; if (!alb) { cargarAlbaran(); return ''; } return alb.botonAlbaran(g); };
 function errGuardar(e) { console.error(e); toast(e && e.code === 'permission-denied' ? 'Sin permiso para guardar' : 'No se guardó. Revisa la conexión'); }
 function errConexion(e) { console.error(e); toast('No se pudo conectar con la base de datos'); }
 
 /* ================= vistas ================= */
-const VISTAS = ['login', 'recogida', 'clientes', 'reparto', 'traspasos', 'resumen', 'envios', 'oficina', 'vehiculos'];
+const VISTAS = ['login', 'recogida', 'clientes', 'reparto', 'traspasos', 'resumen', 'envios', 'oficina', 'vehiculos', 'almacen'];
 function vista() {
   if (!yo) return 'login';
   let v = (location.hash || '#recogida').slice(1);
   if (v === 'cargar') v = 'oficina';
   if ((v === 'oficina' || v === 'vehiculos') && !esOficina()) v = 'recogida'; // Vehículos: maqueta, solo oficina por ahora
+  if (v === 'almacen' && !verAlmacen()) v = 'recogida'; // Almacén: maqueta, solo usuarios «dev» de oficina
   if (v === 'envios' && !esChofer()) v = esOficina() ? 'oficina' : 'recogida'; // oficina envía desde Oficina → Pedidos a proveedores
   return VISTAS.includes(v) && v !== 'login' ? v : 'recogida';
 }
@@ -102,7 +113,7 @@ $('#tabs-der').addEventListener('click', () => $('#tabs').scrollBy({ left: $('#t
 function route() {
   const v = vista();
   VISTAS.forEach(n => { $('#v-' + n).hidden = n !== v; const t = $('#t-' + n); if (t) { if (n === v) t.setAttribute('aria-current', 'page'); else t.removeAttribute('aria-current'); } });
-  $('#tabs').hidden = !yo; $('#t-oficina').hidden = !esOficina(); $('#t-envios').hidden = !esChofer(); $('#t-vehiculos').hidden = !esOficina();
+  $('#tabs').hidden = !yo; $('#t-oficina').hidden = !esOficina(); $('#t-envios').hidden = !esChofer(); $('#t-vehiculos').hidden = !esOficina(); $('#t-almacen').hidden = !verAlmacen();
   verTabActiva();
   $('#bar').hidden = !(v === 'recogida' || v === 'reparto');
   if (v === 'resumen') renderResumen();
@@ -110,6 +121,7 @@ function route() {
   if (v === 'clientes') renderClientes();
   if (v === 'oficina') { renderOficina(); renderPedidos(); conVehiculos(m => m.renderAdmin($('#veh-admin'))); }
   if (v === 'vehiculos') conVehiculos(m => m.renderVista($('#vehiculos')));
+  if (v === 'almacen') conAlmacen(m => m.renderAlmacen($('#almacen')));
   if (v === 'envios') renderEnvios();
   renderStats();
   window.scrollTo(0, 0);
@@ -178,6 +190,7 @@ function resolverYo() {
   $('#yo').innerHTML = yo ? `${chipChof(yo.uid, yo.nombre)} <button type="button" class="add-nota" id="salir">Salir</button>` : '';
   if (yo && antes !== yoUid) { ambito[1] = esChofer() ? 'mios' : 'todos'; ambito[2] = esChofer() ? 'mios' : 'todos'; filtro[3] = 'sin'; syncSeg(); }
   if (antes !== yoUid && veh) veh.reiniciarVehiculos(); // Vehículos se vuelve a conectar con la sesión nueva
+  if (antes !== yoUid && alm) alm.reiniciarAlmacen();
   if (antes !== yoUid) { suscribirRegistro(); suscribirPedidos(); if (!yo) { elegido = null; $('#pin-form').hidden = true; $('#quien').hidden = false; } route(); buildRecogida(); buildReparto(); refreshAll(); }
 }
 document.addEventListener('click', e => { if (e.target.id === 'salir') signOut(auth); });
