@@ -66,7 +66,7 @@ let veh = null, vehCargando = null;
 function conVehiculos(fn) {
   if (!esOficina()) return;
   if (veh) { fn(veh); return; }
-  if (!vehCargando) vehCargando = import('./vehiculos.js?v=8').then(m => { m.initVehiculos({ firma, toast: t => toast(t), hoy }); veh = m; return m; })
+  if (!vehCargando) vehCargando = import('./vehiculos.js?v=9').then(m => { m.initVehiculos({ firma, toast: t => toast(t), hoy }); veh = m; return m; })
     .catch(e => { console.error('vehiculos.js', e); vehCargando = null; toast('No se pudo abrir Vehículos'); });
   vehCargando.then(m => m && fn(m));
 }
@@ -177,6 +177,7 @@ function resolverYo() {
   $('#yo').hidden = !yo;
   $('#yo').innerHTML = yo ? `${chipChof(yo.uid, yo.nombre)} <button type="button" class="add-nota" id="salir">Salir</button>` : '';
   if (yo && antes !== yoUid) { ambito[1] = esChofer() ? 'mios' : 'todos'; ambito[2] = esChofer() ? 'mios' : 'todos'; filtro[3] = 'sin'; syncSeg(); }
+  if (antes !== yoUid && veh) veh.reiniciarVehiculos(); // Vehículos se vuelve a conectar con la sesión nueva
   if (antes !== yoUid) { suscribirRegistro(); suscribirPedidos(); if (!yo) { elegido = null; $('#pin-form').hidden = true; $('#quien').hidden = false; } route(); buildRecogida(); buildReparto(); refreshAll(); }
 }
 document.addEventListener('click', e => { if (e.target.id === 'salir') signOut(auth); });
