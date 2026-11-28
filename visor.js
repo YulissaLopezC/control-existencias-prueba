@@ -6,6 +6,7 @@ import { auth, MODO } from './fb.js?v=29';
 
 const SCRIPT_URL = 'https://script.google.com/macros/s/AKfycbwVvZly3YpUWv5W-vFE8PZT1y0Pf2zZhLpNcDmPLLlMcg0gnNpzDDE_ln-dB0tuGQA/exec';
 const cache = new Map();   // id → URL de la imagen ya descargada
+const enCurso = new Map(); // id → promesa, para no pedir dos veces la misma foto
 let pidiendo = 0;          // para ignorar respuestas de una foto que ya se cerró
 
 const esc = s => String(s ?? '').replace(/[&<>"']/g, c => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' }[c]));
@@ -32,14 +33,13 @@ function cerrar() {
 }
 const cuerpo = html => { document.querySelector('#visor .visor-b').innerHTML = html; };
 
-export async function verFoto(id, titulo) {
-  const el = caja(), yo = ++pidiendo;
-  el.querySelector('.visor-t').textContent = titulo || 'Foto';
-  el.hidden = false; document.body.classList.add('visor-abierto');
-  if (cache.has(id)) { cuerpo(`<img src="${cache.get(id)}" alt="${esc(titulo || 'Foto')}">`); return; }
-  if (MODO !== 'real') { cuerpo('<p class="visor-msg">Las fotos solo se pueden ver en la app real.</p>'); return; }
-  cuerpo('<p class="visor-msg">Cargando la foto…</p>');
-  try {
+// Devuelve una URL local de la foto (la pide al script la primera vez). La usan el visor,
+// las miniaturas de la ficha de vehículos y el PDF de taller.
+export function urlFoto(id) {
+  if (cache.has(id)) return Promise.resolve(cache.get(id));
+  if (enCurso.has(id)) return enCurso.get(id);
+  const p = (async () => {
+    if (MODO !== 'real') throw new Error('Las fotos solo se pueden ver en la app real.');
     const user = auth.currentUser; if (!user) throw new Error('Tienes que entrar con tu usuario.');
     const token = await user.getIdToken();
     const r = await fetch(SCRIPT_URL, { method: 'POST', body: JSON.stringify({ token, accion: 'foto', id }) });
@@ -49,6 +49,22 @@ export async function verFoto(id, titulo) {
     for (let i = 0; i < bin.length; i++) bytes[i] = bin.charCodeAt(i);
     const url = URL.createObjectURL(new Blob([bytes], { type: res.mime || 'image/jpeg' }));
     cache.set(id, url);
+    return url;
+  })();
+  enCurso.set(id, p);
+  p.finally(() => enCurso.delete(id)).catch(() => {});
+  return p;
+}
+// Para fotos que aún están en el móvil (recién hechas): así no se vuelven a pedir.
+export function guardarEnCache(id, url) { if (id && url) cache.set(id, url); }
+
+export async function verFoto(id, titulo) {
+  const el = caja(), yo = ++pidiendo;
+  el.querySelector('.visor-t').textContent = titulo || 'Foto';
+  el.hidden = false; document.body.classList.add('visor-abierto');
+  if (!cache.has(id)) cuerpo(MODO !== 'real' ? '<p class="visor-msg">Las fotos solo se pueden ver en la app real.</p>' : '<p class="visor-msg">Cargando la foto…</p>');
+  try {
+    const url = await urlFoto(id);
     if (yo === pidiendo) cuerpo(`<img src="${url}" alt="${esc(titulo || 'Foto')}">`);
   } catch (e) {
     console.error(e);
