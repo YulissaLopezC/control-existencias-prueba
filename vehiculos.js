@@ -264,8 +264,9 @@ async function imprimirTaller(r, v, locales = {}) {
   const fs = fotosCon(r, v);
   const urls = await Promise.all(fs.map(f => (locales[f.rol] ? Promise.resolve(locales[f.rol]) : urlFoto(f.id)).catch(() => null)));
   const D = datosDe(r);
+  // La hoja solo existe mientras se imprime y va oculta en pantalla (aunque el navegador tuviera los estilos viejos).
   let el = document.getElementById('veh-print');
-  if (!el) { el = document.createElement('div'); el.id = 'veh-print'; document.body.appendChild(el); }
+  if (!el) { el = document.createElement('div'); el.id = 'veh-print'; el.hidden = true; el.style.display = 'none'; document.body.appendChild(el); }
   el.innerHTML = `<div class="vp-cab"><div><b>Distribuciones Antonio Viña</b><span>Hoja de recepción en taller</span></div><div class="vp-f">${esc(fmtFecha(r.fechaVisita || r.fecha))}<br>${esc(r.hora || hora(r.ts))}</div></div>
     <h1>${esc(v.modelo)} · ${esc(v.matricula)}</h1>
     ${D.secs.map(([t, f]) => `<h2>${esc(t)}</h2><table>${f.map(([k, val]) => `<tr><th>${esc(k)}</th><td>${esc(val || '—')}</td></tr>`).join('')}</table>`).join('')}
@@ -274,10 +275,11 @@ async function imprimirTaller(r, v, locales = {}) {
     <p class="vp-pie">Registrado en la app por ${esc(r.nombre || '')} · ${esc(cuando(r.ts))}</p>`;
   await Promise.all([...el.querySelectorAll('img')].map(i => i.complete ? null : new Promise(ok => { i.onload = i.onerror = ok; })));
   document.body.classList.add('veh-imprimir');
-  const fin = () => { document.body.classList.remove('veh-imprimir'); removeEventListener('afterprint', fin); };
+  const fin = () => { document.body.classList.remove('veh-imprimir'); removeEventListener('afterprint', fin); el.remove(); };
   addEventListener('afterprint', fin);
   print();
-  setTimeout(fin, 1000);
+  // En algunos móviles «afterprint» no llega: se quita igualmente al volver a la app.
+  setTimeout(() => addEventListener('focus', fin, { once: true }), 500);
 }
 
 /* ================= Oficina → Vehículos ================= */
