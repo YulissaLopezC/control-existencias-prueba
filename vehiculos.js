@@ -49,10 +49,20 @@ export function initVehiculos(c) {
   document.addEventListener('change', cambiar);
   suscribir();
 }
+// Si la conexión falla (p. ej. al salir el usuario), se suelta para poder reintentar al volver a abrir.
 function suscribir() {
   if (unsubV) return;
   unsubV = onSnapshot(collection(db, 'vehiculos'), s => { vehs = {}; s.forEach(x => vehs[x.id] = { ...x.data(), id: x.id }); errV = false; pintarTodo(); },
-    e => { console.error('vehiculos', e); errV = true; pintarTodo(); });
+    e => { console.error('vehiculos', e); errV = true; unsubV = null; pintarTodo(); });
+}
+// Al cambiar de usuario (Salir / entrar con otro): se cortan las conexiones de la sesión anterior y se
+// empieza de cero; la próxima vez que se abra Vehículos se conecta con la sesión nueva.
+export function reiniciarVehiculos() {
+  if (unsubV) { unsubV(); unsubV = null; }
+  if (unsubR) { unsubR(); unsubR = null; }
+  vehs = {}; regs = []; regDe = null; errV = false;
+  pant = 'lista'; sel = null; q = ''; ficha = null; pegado = null; editando = null;
+  limpiarRep(); limpiarMan(); limpiarTal(); cerrarHoja();
 }
 function suscribirRegistros(id) {
   if (regDe === id) return;
@@ -63,12 +73,12 @@ function suscribirRegistros(id) {
     regs = []; s.forEach(x => regs.push({ ...x.data(), id: x.id }));
     regs.sort((a, b) => String(b.ts).localeCompare(String(a.ts)));
     if (elVista && (pant === 'veh' || pant === 'hist' || pant === 'ficha')) pintar();
-  }, e => console.error('registros', e));
+  }, e => { console.error('registros', e); if (unsubR) { unsubR(); unsubR = null; } regDe = null; });
 }
 function pintarTodo() { if (elVista) pintar(); if (elAdmin) pintarAdmin(); }
 
 /* ================= pestaña Vehículos ================= */
-export function renderVista(el) { elVista = el; pintar(); }
+export function renderVista(el) { elVista = el; suscribir(); pintar(); }
 function pintar() {
   const el = elVista; if (!el) return;
   if (errV) { el.innerHTML = '<div class="empty"><p>No se pudo leer la lista de vehículos. Revisa que estén publicadas las reglas de Firebase.</p></div>'; return; }
@@ -297,7 +307,7 @@ function imprimirHoja() {
 addEventListener('keydown', e => { if (e.key === 'Escape' && document.getElementById('veh-print')) cerrarHoja(); });
 
 /* ================= Oficina → Vehículos ================= */
-export function renderAdmin(el) { elAdmin = el; pintarAdmin(); }
+export function renderAdmin(el) { elAdmin = el; suscribir(); pintarAdmin(); }
 function pintarAdmin() {
   const el = elAdmin; if (!el) return;
   const n = document.getElementById('n-veh');
