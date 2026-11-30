@@ -629,3 +629,40 @@ body.veh-hoja-abierta{overflow:hidden}
 .alm-ok b{color:var(--ok);font-size:1.1rem}
 .alm-borrar{justify-self:center;border:0;background:none;color:var(--bad);font-weight:600;font-size:.88rem;text-decoration:underline;cursor:pointer;padding:6px}
 #veh-print .vp-check th{width:auto}
+
+/* ---------- Almacén (maqueta, fase 2: Salidas) ---------- */
+.veh-big.alm-sal{opacity:1}
+.alm-est.cu{background:var(--warn-bg);color:var(--warn)}
+.alm-hoy{display:grid;gap:0;padding:12px 0 0;overflow:hidden}
+.alm-hoy .veh-sec{padding:0 12px 6px}
+.alm-lb{display:grid;gap:4px;min-width:0}
+.alm-lb select{min-width:0;font-weight:600}
+.alm-info{padding:10px 12px;border-radius:10px;background:var(--chk-bg);color:var(--chk-fg);font-size:.92rem}
+.alm-sa{display:grid;gap:6px;padding:10px 12px;border:1px solid var(--line);border-radius:10px;background:var(--surface)}
+.alm-sa.rev{background:var(--rev-bg);border-color:var(--rev)}
+.alm-sa-t{display:flex;justify-content:space-between;gap:8px}
+.alm-sa-q{white-space:nowrap}
+.alm-sa-f{display:flex;align-items:center;gap:10px}
+.alm-sa-mini{flex:none;width:52px;height:52px;border:0;padding:0;border-radius:8px;background:var(--surface-2) center/cover no-repeat;cursor:zoom-in}
+.alm-sa-mini.vacia{cursor:default}
+.alm-sa-e{display:grid;flex:1;min-width:0;font-size:.9rem}
+.alm-sa-e b{font-size:.98rem}
+.alm-sin{color:var(--muted)}
+.alm-okt{color:var(--ok);font-weight:700}
+.alm-rev-t{color:var(--rev-fg);font-weight:700}
+.alm-rev-m{color:var(--rev-fg)}
+.alm-add2{grid-template-columns:1fr 72px}
+.alm-sfotos{grid-template-columns:repeat(3,1fr)}
+.alm-sfoto-add{display:flex;flex-direction:column;align-items:center;justify-content:center;gap:2px;aspect-ratio:1;border:1.5px dashed var(--accent);border-radius:8px;background:var(--surface-2);color:var(--accent);font-weight:700;font-size:1.3rem;cursor:pointer}
+.alm-sfoto-add span{font-size:.85rem}
+.alm-revbox.on{background:var(--rev-bg);border-color:var(--rev)}
+.alm-chk{display:flex!important;align-items:center;gap:10px;min-height:44px;font-weight:700!important;color:var(--rev-fg)!important;font-size:1rem!important}
+.alm-chk input{width:22px;height:22px;accent-color:var(--warn)}
+.alm-num{font-family:var(--f-label);font-weight:600;font-size:1.8rem;line-height:1.1;color:var(--fg)}
+.alm-chips{display:flex;flex-wrap:wrap;gap:6px;font-size:.88rem;font-weight:600}
+.alm-chips span{background:var(--surface);border:1px solid var(--line);border-radius:999px;padding:3px 10px}
+.alm-chips span.w{background:var(--warn-bg);border-color:transparent;color:var(--warn)}
+#veh-print .vp-sal th{width:auto}
+#veh-print .vp-sal th:first-child{width:62px}
+#veh-print .vp-firmas{display:grid;grid-template-columns:1fr 1fr;gap:30px;margin-top:40px}
+#veh-print .vp-firmas span{border-top:1px solid #000;padding-top:4px;font-size:9pt;color:#555}

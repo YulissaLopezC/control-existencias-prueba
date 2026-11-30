@@ -119,6 +119,12 @@ service cloud.firestore {
       allow read, create: if esOficina() && esDev();
       allow update, delete: if esOficina() && esDev() && resource.data.estado != 'terminado';
     }
+    // Almacén (MAQUETA): salidas del almacén (nº del día, fotos y trazabilidad por artículo).
+    // Solo usuarios «dev» de oficina. Una salida guardada se puede corregir, pero no borrar.
+    match /almacen_salidas/{id} {
+      allow read, create, update: if esOficina() && esDev();
+      allow delete: if esOficina() && esDev() && resource.data.estado != 'guardada';
+    }
 
     // Historial de cargas automáticas: lo ve oficina en la pestaña «Cargar».
     match /registro/{id} {
@@ -134,5 +140,6 @@ service cloud.firestore {
     match /prueba_proveedores/{doc=**} { allow read, write: if true; }
     match /prueba_vehiculos/{doc=**} { allow read, write: if true; }
     match /prueba_almacen_pedidos/{doc=**} { allow read, write: if true; }
+    match /prueba_almacen_salidas/{doc=**} { allow read, write: if true; }
   }
 }

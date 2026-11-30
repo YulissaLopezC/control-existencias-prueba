@@ -58,5 +58,6 @@ Cada **pestaña** del navegador puede tener un usuario distinto, y se ven entre 
 8. Como chófer, la pestaña **Envíos** muestra solo los pedidos de sus almacenes del día (con «Revisar correo», «Enviar pedido» y «Copiar»). El número de la pestaña son los que le faltan por enviar.
 9. Como oficina, en **Oficina → Extras de última hora** añade un producto para un cliente (busca el producto por su nombre) y otro para un cliente nuevo. Sale en Recogida, Clientes, Reparto y el correo al proveedor con la etiqueta «＋ extra».
 10. Como oficina, en **3 Reparto** toca «🟡 Revisar» en un producto: se pone amarillo y el chófer no puede separarlo hasta que oficina toque «✓ Revisado» (o «Quitar»). El contador del proveedor dice cuántos hay en revisión.
+11. Como **Yulissa** o **Don Antonio** (usuarios «dev»), en **Almacén → Salidas** elige Almacén **TU · Propio** y la fecha → «Empezar salida TU-001»: salen los artículos de la lista del día de TU. En cada artículo escribe lote, tipo y fecha (las fotos no se suben a Drive en modo prueba), añade otro a mano y toca «✓ Guardar salida» → «📄 Informe de salida».
 
 Para empezar de cero: botón **Borrar datos de prueba** en la franja amarilla.
