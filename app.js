@@ -70,13 +70,14 @@ function conVehiculos(fn) {
     .catch(e => { console.error('vehiculos.js', e); vehCargando = null; toast('No se pudo abrir Vehículos'); });
   vehCargando.then(m => m && fn(m));
 }
-// Almacén (MAQUETA, fase 1: Entradas): solo usuarios «dev» de oficina; almacen.js solo se descarga para ellos.
+// Almacén (MAQUETA: Entradas y Salidas): solo usuarios «dev» de oficina; almacen.js solo se descarga para ellos.
 const verAlmacen = () => esOficina() && esDev();
 let alm = null, almCargando = null;
 function conAlmacen(fn) {
   if (!verAlmacen()) return;
   if (alm) { fn(alm); return; }
-  if (!almCargando) almCargando = import('./almacen.js?v=1').then(m => { m.initAlmacen({ firma, toast: t => toast(t), hoy }); alm = m; return m; })
+  if (!almCargando) almCargando = import('./almacen.js?v=2').then(m => { m.initAlmacen({ firma, toast: t => toast(t), hoy,
+    fechas: () => dias.map(d => d.id), productosDe: f => f === fecha && dia ? dia.productos : ((dias.find(d => d.id === f) || {}).productos || []) }); alm = m; return m; })
     .catch(e => { console.error('almacen.js', e); almCargando = null; toast('No se pudo abrir Almacén'); });
   almCargando.then(m => m && fn(m));
 }

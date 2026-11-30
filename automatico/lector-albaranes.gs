@@ -10,6 +10,7 @@
  *   Cada vehículo se busca por su matrícula, así que cambiar el modelo no crea otra carpeta.
  * Y los documentos de ALMACÉN (pedido original en PDF o foto, fotos de la recepción):
  *   Almacén / Entradas / TGT / TGT-003 / TGT-003_Recepcion_AAAA-MM-DD_HHMMSS_p1.jpg
+ *   Almacén / Salidas / AAAA-MM-DD / TU-001 / TU-001_<artículo>_AAAA-MM-DD_HHMMSS_p1.jpg
  *   La carpeta «Almacén» es la de CARPETA_ALMACEN_ID si se pone; si no, se crea junto a la de albaranes.
  * Antes de guardar comprueba que quien envía ha entrado en la app (sesión de Firebase),
  * para que nadie de fuera pueda subir archivos.
@@ -69,7 +70,8 @@ function doGet() {
  *  Foto de vehículo: { token, accion: 'vehiculo', fecha, matricula: '7863 MJR', modelo: 'Iveco',
  *                      tipo: 'Repostaje' | 'Taller' | 'Mantenimiento', paginas: ['<jpeg en base64>', ...] }
  *     → { ok: true, archivos: [{ id, nombre }] }
- *  Almacén:          { token, accion: 'almacen', fecha, prov: 'TGT', num: 'TGT-003', tipo: 'Pedido' | 'Recepcion',
+ *  Almacén:          { token, accion: 'almacen', fecha, prov: 'TGT', num: 'TGT-003', tipo: 'Pedido' | 'Recepcion' | 'Salida',
+ *                      (Salida: prov = almacén 'TU', num = 'TU-001', art = código o nombre del artículo)
  *                      archivos: [{ b64, mime: 'image/jpeg' | 'application/pdf' }, ...] }
  *     → { ok: true, archivos: [{ id, nombre, mime }] }
  *  Ver una foto:     { token, accion: 'foto', id: '<id de Drive>' }
@@ -177,11 +179,11 @@ function raizHermana_(prop, nombre) {
 
 /* ---------- documentos de almacén ---------- */
 
-const TIPOS_ALM = ['Pedido', 'Recepcion'];
+const TIPOS_ALM = ['Pedido', 'Recepcion', 'Salida'];
 const MIMES_ALM = { 'image/jpeg': 'jpg', 'application/pdf': 'pdf' };
 function guardarAlmacen_(p, fecha, uid) {
   const prov = limpiar_(p.prov, 30).toUpperCase(), num = limpiar_(p.num, 40);
-  if (!prov || !num) return { ok: false, error: 'Proveedor o número de pedido no válido.' };
+  if (!prov || !num) return { ok: false, error: p.tipo === 'Salida' ? 'Almacén o número de salida no válido.' : 'Proveedor o número de pedido no válido.' };
   const tipo = TIPOS_ALM.indexOf(p.tipo) >= 0 ? p.tipo : null;
   if (!tipo) return { ok: false, error: 'Tipo de documento no válido.' };
   const lista = Array.isArray(p.archivos) ? p.archivos : [];
@@ -190,15 +192,19 @@ function guardarAlmacen_(p, fecha, uid) {
   const lock = LockService.getScriptLock();
   lock.waitLock(20000);
   let carpeta;
-  try { carpeta = sub_(sub_(sub_(raizAlmacen_(), 'Entradas'), prov), num); } finally { lock.releaseLock(); }
+  try {
+    // Entradas: Almacén / Entradas / PROV / NUM.  Salidas: Almacén / Salidas / AAAA-MM-DD / TU-001.
+    carpeta = tipo === 'Salida' ? sub_(sub_(sub_(raizAlmacen_(), 'Salidas'), fecha), num) : sub_(sub_(sub_(raizAlmacen_(), 'Entradas'), prov), num);
+  } finally { lock.releaseLock(); }
+  const art = limpiar_(p.art, 40);
   const hora = Utilities.formatDate(new Date(), ZONA, 'HHmmss');
   const archivos = lista.map((a, i) => {
     const mime = MIMES_ALM[a && a.mime] ? a.mime : 'image/jpeg';
     const bytes = Utilities.base64Decode(String(a && a.b64 || '').replace(/^data:[^,]*,/, ''));
     if (bytes.length > MAX_BYTES_PAGINA) throw new Error(`El archivo ${i + 1} es demasiado grande.`);
-    const nombre = `${num}_${tipo}_${fecha}_${hora}_p${i + 1}.${MIMES_ALM[mime]}`;
+    const nombre = `${num}_${tipo === 'Salida' && art ? art : tipo}_${fecha}_${hora}_p${i + 1}.${MIMES_ALM[mime]}`;
     const f = carpeta.createFile(Utilities.newBlob(bytes, mime, nombre));
-    f.setDescription(`Almacén · ${tipo} · ${prov} ${num} · subido desde la app por ${uid}`);
+    f.setDescription(`Almacén · ${tipo} · ${prov} ${num}${art ? ' · ' + art : ''} · subido desde la app por ${uid}`);
     return { id: f.getId(), nombre, mime };
   });
   return { ok: true, archivos };

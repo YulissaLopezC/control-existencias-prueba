@@ -1,12 +1,17 @@
-// Almacén (MAQUETA, fase 1: solo usuarios «dev» de oficina).
-// - Menú: Entradas y Salidas (Salidas, próximamente).
+// Almacén (MAQUETA: solo usuarios «dev» de oficina).
+// - Menú: Entradas y Salidas.
 // - Entradas: pedidos de compra INDEPENDIENTES de la lista diaria. Oficina los crea a mano
 //   («＋ Nuevo pedido»: proveedor, nº, fecha, artículos pegados o uno a uno, PDF/foto del pedido).
 //   Pendientes agrupados por proveedor → ficha del pedido con checklist de recepción
 //   (pedida / recibida, Correcto / No correcto, incidencia), fotos de la recepción y
 //   «Validar como realizado» (queda Terminado y bloqueado) → informe de entrada (hoja/PDF).
-// Datos: almacen_pedidos/{PROV__NUM}. Archivos en Drive: Almacén / Entradas / PROV / NUM.
-import { db, auth, doc, collection, setDoc, deleteDoc, onSnapshot, MODO } from './fb.js?v=29';
+// - Salidas (fase 2): elegir almacén (TU = almacén propio) y fecha; los artículos se cargan de la lista
+//   del día que salen de ese almacén (y se pueden añadir a mano). Por artículo: fotos de caja y etiqueta,
+//   lote, tipo y fecha (a mano), cantidad y «Revisar». Guardar con nº del día (TU-001) → informe de salida.
+//   No toca Recogida ni Reparto.
+// Datos: almacen_pedidos/{PROV__NUM} y almacen_salidas/{ALM__FECHA__NNN}.
+// Archivos en Drive: Almacén / Entradas / PROV / NUM y Almacén / Salidas / FECHA / ALM-NNN.
+import { db, auth, doc, collection, setDoc, deleteDoc, onSnapshot, runTransaction, MODO } from './fb.js?v=29';
 import { urlFoto, guardarEnCache } from './visor.js?v=2';
 import { abrirHoja } from './hoja.js?v=1';
 
@@ -15,7 +20,7 @@ const LADO_MAX = 1600, CALIDAD = 0.72, MAX_FOTOS = 10, MAX_PDF = 8 * 1024 * 1024
 const ALMACEN = 'TU';
 const ZONA = 'Atlantic/Canary';
 
-let ctx = null;                  // de app.js: firma(), toast(t), hoy()
+let ctx = null;                  // de app.js: firma(), toast(t), hoy(), fechas(), productosDe(fecha)
 let peds = {}, unsub = null, err = false;
 let pant = 'menu', sel = null, abiertos = new Set();
 const nuevoVacio = () => ({ prov: '', num: '', fecha: '', modo: 'pegar', texto: '', prev: null, manual: [], md: '', mq: '', mu: 'uds', pdf: null, error: '', enviando: false });
@@ -42,6 +47,7 @@ export function initAlmacen(c) {
   document.addEventListener('change', cambiar);
 }
 function suscribir() {
+  suscribirSal();
   if (unsub) return;
   unsub = onSnapshot(collection(db, 'almacen_pedidos'), s => {
     peds = {}; s.forEach(x => peds[x.id] = { ...x.data(), id: x.id }); err = false;
@@ -55,6 +61,8 @@ function suscribir() {
 export function reiniciarAlmacen() {
   if (unsub) { unsub(); unsub = null; }
   peds = {}; err = false; pant = 'menu'; sel = null; abiertos = new Set(); limpiarNuevo(); fichaErr = ''; borrar = false;
+  if (unsubS) { unsubS(); unsubS = null; }
+  sals = {}; errS = false; sSel = null; sIdx = null; sErr = ''; sConf = false; sBorrar = false; sMano = { d: '', q: '' }; sF = null;
 }
 export function renderAlmacen(e) { el = e; suscribir(); pintar(); }
 
@@ -68,18 +76,24 @@ function pintar() {
   if (err) { el.innerHTML = '<div class="empty"><p>No se pudieron leer los pedidos de almacén. Revisa que estén publicadas las reglas de Firebase.</p></div>'; return; }
   el.innerHTML = '<p class="veh-maq">Maqueta · solo la ven los usuarios de desarrollo</p>' +
     (pant === 'menu' ? pMenu() : pant === 'ent' ? pEnt() : pant === 'nuevo' ? pNuevo()
+      : pant === 'sal' ? pSal() : pant === 'sart' ? pSalArt() : pant === 'sver' ? pSalVer()
       : peds[sel] ? pFicha(peds[sel]) : `${atras('ent', 'Entradas')}<div class="empty"><p>Cargando el pedido…</p></div>`);
   if (pant === 'ped') cargarMiniaturas();
+  if (pant === 'sal' || pant === 'sart' || pant === 'sver') cargarMinisSal();
 }
 const pendientes = () => Object.values(peds).filter(p => !terminado(p));
 
 function pMenu() {
-  const n = pendientes().length;
+  const n = pendientes().length, hoy = ctx.hoy();
+  const deHoy = Object.values(sals).filter(s => s.fecha === hoy).sort((a, b) => String(a.g).localeCompare(String(b.g)) || a.n - b.n);
+  const g = deHoy.filter(guardada).length;
   return `<h2 class="veh-tit">Almacén</h2><p class="veh-sub">¿Qué vas a registrar?</p>
     <div class="veh-acc">
       <button type="button" class="veh-big alm-ent" data-alm-ir="ent"><span class="veh-ico">📥</span>Entradas${n ? `<small>${n} pendiente${n === 1 ? '' : 's'}</small>` : ''}</button>
-      <button type="button" class="veh-big alm-sal" data-alm-pronto><span class="veh-ico">📤</span>Salidas<small>Próximamente</small></button>
-    </div>`;
+      <button type="button" class="veh-big alm-sal" data-alm-sal-ir><span class="veh-ico">📤</span>Salidas${g ? `<small>Hoy: ${g} guardada${g === 1 ? '' : 's'}</small>` : ''}</button>
+    </div>
+    ${deHoy.length ? `<div class="card alm-hoy"><span class="veh-sec">Salidas de hoy · ${esc(fmtFecha(hoy))}</span>
+      ${deHoy.map(s => `<button type="button" class="alm-ped" data-alm-sal="${esc(s.id)}"><span><b>${esc(s.num)}</b> <small>· Almacén ${esc(s.g)} · ${guardada(s) ? `${(s.arts || []).length} art.` : `${conFoto(s)} de ${(s.arts || []).length} con foto`}</small></span>${chipSal(s)}<span class="car">›</span></button>`).join('')}</div>` : ''}`;
 }
 
 function pEnt() {
@@ -203,13 +217,14 @@ async function comprimir(file) {
   return await new Promise((ok, ko) => cv.toBlob(b => b ? ok(b) : ko(new Error('toBlob')), 'image/jpeg', CALIDAD));
 }
 const aBase64 = blob => new Promise((ok, ko) => { const r = new FileReader(); r.onload = () => ok(String(r.result).split(',')[1]); r.onerror = ko; r.readAsDataURL(blob); });
-async function subir(p, tipo, blobs) {
+function subir(p, tipo, blobs) { return subirAlm({ fecha: ctx.hoy(), prov: p.prov, num: p.num, tipo }, blobs); }
+async function subirAlm(datos, blobs) {
   const user = auth.currentUser; if (!user) throw new Error('Tienes que entrar con tu usuario.');
   const token = await user.getIdToken();
   const archivos = await Promise.all(blobs.map(async b => ({ b64: await aBase64(b), mime: b.type === 'application/pdf' ? 'application/pdf' : 'image/jpeg' })));
-  const r = await fetch(SCRIPT_URL, { method: 'POST', body: JSON.stringify({ token, accion: 'almacen', fecha: ctx.hoy(), prov: p.prov, num: p.num, tipo, archivos }) });
+  const r = await fetch(SCRIPT_URL, { method: 'POST', body: JSON.stringify({ token, accion: 'almacen', ...datos, archivos }) });
   const res = await r.json().catch(() => ({ ok: false, error: 'Respuesta no válida del script de Google.' }));
-  if (!res.ok) throw new Error(/Almacén no válido/.test(res.error || '') ? 'Falta actualizar el script de Google para Almacén.' : res.error || 'No se pudo guardar en Drive.');
+  if (!res.ok) throw new Error(/Almacén no válido|Tipo de documento no válido/.test(res.error || '') ? 'Falta actualizar el script de Google para Almacén.' : res.error || 'No se pudo guardar en Drive.');
   return res.archivos;
 }
 
@@ -297,11 +312,11 @@ function verPdf(p) {
 
 /* ================= eventos ================= */
 function clic(e) {
-  const t = e.target.closest('[data-alm-ir],[data-alm-pronto],[data-alm-prov],[data-alm-ped],[data-alm-modo],[data-alm-revisar],[data-alm-add-art],[data-alm-quitar-art],[data-alm-quitar-pdf],[data-alm-crear],[data-alm-est],[data-alm-validar],[data-alm-informe],[data-alm-verpdf],[data-alm-borrar]');
+  if (clicSal(e)) return;
+  const t = e.target.closest('[data-alm-ir],[data-alm-prov],[data-alm-ped],[data-alm-modo],[data-alm-revisar],[data-alm-add-art],[data-alm-quitar-art],[data-alm-quitar-pdf],[data-alm-crear],[data-alm-est],[data-alm-validar],[data-alm-informe],[data-alm-verpdf],[data-alm-borrar]');
   if (!t || !el || !el.contains(t)) return;
   const d = t.dataset, p = peds[sel];
   if (d.almIr) { if (pant === 'nuevo' && d.almIr !== 'nuevo') limpiarNuevo(); if (d.almIr === 'nuevo') { limpiarNuevo(); nv.fecha = ctx.hoy(); } pant = d.almIr; fichaErr = ''; borrar = false; pintar(); scrollTo(0, 0); return; }
-  if ('almPronto' in d) { ctx.toast('Salidas: próximamente'); return; }
   if (d.almProv) { const k = d.almProv; abiertos.has(k) ? abiertos.delete(k) : abiertos.add(k); pintar(); return; }
   if (d.almPed) { sel = d.almPed; pant = 'ped'; fichaErr = ''; borrar = false; pintar(); scrollTo(0, 0); return; }
   if (d.almModo) { nv.modo = d.almModo; nv.error = ''; pintar(); return; }
@@ -330,6 +345,7 @@ function sugerirInc(p, i) {
   return !Number.isFinite(r) || dif === 0 ? '' : dif < 0 ? `Faltan ${fmtQ(-dif)} ${a.u}` : `Sobran ${fmtQ(dif)} ${a.u}`;
 }
 function escribir(e) {
+  if (escribirSal(e)) return;
   const id = e.target.id, d = e.target.dataset;
   if (id === 'alm-prov') nv.prov = e.target.value;
   else if (id === 'alm-num') nv.num = e.target.value;
@@ -347,6 +363,7 @@ function escribir(e) {
   }
 }
 async function cambiar(e) {
+  if (await cambiarSal(e)) return;
   const id = e.target.id, d = e.target.dataset;
   // Al terminar de escribir la cantidad recibida: si no cuadra, se propone «No correcto» con la diferencia.
   if (d.almRec !== undefined) {
@@ -377,4 +394,298 @@ async function cambiar(e) {
     } catch (er) { console.error(er); fichaErr = msgError(er); }
     finally { subiendo = false; pintar(); }
   }
+}
+
+/* =====================================================================
+   SALIDAS (fase 2)
+   almacen_salidas/{G__FECHA__NNN}: { g, fecha, n, num: 'TU-001', estado: 'abierta' | 'guardada',
+     arts: [{ c, d, q, u, mano }],   ← lo que sale (de la lista del día o añadido a mano)
+     lin:  [{ fotos: [{ id, nombre }], lote, tipo: 'cad' | 'cp' | '', fe: 'AAAA-MM-DD', q, rev, mot }],
+     alta, guardada }
+   ===================================================================== */
+const PROPIO = 'TU';
+const MAX_FOTOS_ART = 4;
+const TIPOS = { cad: 'Caducidad', cp: 'Consumo preferente' };
+let sals = {}, unsubS = null, errS = false;
+let sG = PROPIO, sF = null, sSel = null, sIdx = null, sErr = '', sConf = false, sBorrar = false, sSub = false, sT = null, sCreando = false;
+let sMano = { d: '', q: '' };
+
+function suscribirSal() {
+  if (unsubS) return;
+  unsubS = onSnapshot(collection(db, 'almacen_salidas'), s => {
+    sals = {}; s.forEach(x => sals[x.id] = { ...x.data(), id: x.id }); errS = false;
+    const a = document.activeElement;
+    if (el && a && el.contains(a) && /^(INPUT|TEXTAREA|SELECT)$/.test(a.tagName)) return;
+    pintar();
+  }, e => { console.error('almacen_salidas', e); errS = true; unsubS = null; pintar(); });
+}
+const guardada = s => s && s.estado === 'guardada';
+const chipSal = s => guardada(s) ? '<span class="alm-est ab">Guardada</span>' : '<span class="alm-est cu">En curso</span>';
+const fechaSal = () => sF || ctx.hoy();
+const unidad = p => p.um === 'EK' ? 'EK' : 'uds';
+const listaDia = (g, f) => (ctx.productosDe(f) || []).filter(p => p.g === g);
+const salidasDe = (g, f) => Object.values(sals).filter(s => s.g === g && s.fecha === f).sort((a, b) => a.n - b.n);
+const abiertaDe = (g, f) => salidasDe(g, f).filter(s => !guardada(s)).pop() || null;
+const linDe = (s, i) => ({ fotos: [], lote: '', tipo: '', fe: '', q: (s.arts[i] || {}).q, rev: false, mot: '', ...((s.lin || [])[i] || {}) });
+const faltas = l => [!(l.fotos || []).length && 'sin foto', !String(l.lote || '').trim() && 'falta lote', !l.fe && 'falta fecha'].filter(Boolean);
+const aRevisar = l => !!l.rev || faltas(l).length > 0;
+const motivo = l => [l.rev && String(l.mot || '').trim(), ...faltas(l)].filter(Boolean).join(' · ') || 'Revisar';
+const conFoto = s => (s.arts || []).filter((_, i) => (linDe(s, i).fotos || []).length).length;
+const nRevisar = s => (s.arts || []).filter((_, i) => aRevisar(linDe(s, i))).length;
+const fmtTraz = l => [l.lote ? `Lote ${l.lote}` : '', l.fe ? `${l.tipo === 'cp' ? 'C. pref.' : l.tipo === 'cad' ? 'Cad.' : 'Fecha'} ${fmtFecha(l.fe)}` : ''].filter(Boolean).join(' · ');
+
+function almacenesDe(f) {
+  const gs = [...new Set((ctx.productosDe(f) || []).map(p => p.g))].filter(g => g && g !== PROPIO).sort((a, b) => a.localeCompare(b, 'es'));
+  return [PROPIO, ...gs];
+}
+function fechasSal() {
+  const fs = new Set([ctx.hoy(), ...ctx.fechas(), ...Object.values(sals).map(s => s.fecha)]);
+  return [...fs].filter(Boolean).sort().reverse().slice(0, 30);
+}
+const selectores = () => `<div class="veh-dos">
+    <label class="alm-lb"><span class="veh-lb">Almacén</span><select class="field" id="sal-g">${almacenesDe(fechaSal()).map(g => `<option value="${esc(g)}" ${g === sG ? 'selected' : ''}>${g === PROPIO ? 'TU · Propio' : esc(g)}</option>`).join('')}</select></label>
+    <label class="alm-lb"><span class="veh-lb">Fecha de salida</span><select class="field" id="sal-f">${fechasSal().map(f => `<option value="${esc(f)}" ${f === fechaSal() ? 'selected' : ''}>${esc(fmtFecha(f))}${f === ctx.hoy() ? ' · hoy' : ''}</option>`).join('')}</select></label>
+  </div>`;
+
+function pSal() {
+  if (errS) return `${atras('menu', 'Almacén')}<div class="empty"><p>No se pudieron leer las salidas. Revisa que estén publicadas las reglas de Firebase.</p></div>`;
+  const f = fechaSal(), s = abiertaDe(sG, f), lista = listaDia(sG, f), hechas = salidasDe(sG, f).filter(guardada);
+  const cab = `${atras('menu', 'Almacén')}<h2 class="veh-tit">Salidas de almacén</h2>`;
+  if (!s) {
+    const sig = `${sG}-${String(siguienteN(sG, f)).padStart(3, '0')}`;
+    return `${cab}<p class="veh-sub">Elige almacén y fecha</p>${selectores()}
+      <div class="alm-info">${lista.length ? `<b>${lista.length} artículo${lista.length === 1 ? '' : 's'}</b> sale${lista.length === 1 ? '' : 'n'} de ${esc(sG)} el ${esc(fmtFecha(f))} según la lista del día. Se cargan solos al empezar.`
+        : `La lista del día no trae artículos de ${esc(sG)} el ${esc(fmtFecha(f))}. Puedes empezar la salida y añadirlos a mano.`}</div>
+      <p class="veh-err" ${sErr ? '' : 'hidden'}>${esc(sErr)}</p>
+      <button type="button" class="btn alm-ancho" data-sal-empezar ${sCreando ? 'disabled' : ''}>${sCreando ? 'Creando…' : `＋ Empezar salida ${esc(sig)}`}</button>
+      ${hechas.length ? `<span class="veh-sec" style="margin-top:12px">Guardadas · ${esc(sG)} · ${esc(fmtFecha(f))}</span>
+        <div class="alm-prov">${hechas.map(x => `<button type="button" class="alm-ped" data-alm-sal="${esc(x.id)}"><span><b>${esc(x.num)}</b> <small>· ${(x.arts || []).length} art.${nRevisar(x) ? ` · ${nRevisar(x)} para revisar` : ''}</small></span>${chipSal(x)}<span class="car">›</span></button>`).join('')}</div>` : ''}`;
+  }
+  sSel = s.id;
+  const arts = s.arts || [], nF = conFoto(s), nR = nRevisar(s);
+  const items = arts.map((a, i) => {
+    const l = linDe(s, i), rev = aRevisar(l), f0 = (l.fotos || [])[0];
+    const estado = !(l.fotos || []).length && !l.lote && !l.fe && !l.rev ? '<span class="alm-sin">Sin foto</span>'
+      : rev ? `<span class="alm-rev-t">⚠ Revisar</span><span class="alm-rev-m">${esc(motivo(l))}</span>`
+      : `<span class="alm-okt">✓ ${(l.fotos || []).length} foto${(l.fotos || []).length === 1 ? '' : 's'}</span><span class="alm-c">${esc(fmtTraz(l))}</span>`;
+    return `<li class="alm-sa${rev && ((l.fotos || []).length || l.lote || l.fe || l.rev) ? ' rev' : ''}">
+      <div class="alm-sa-t"><b>${esc(a.d)}</b><b class="alm-sa-q">${fmtQ(l.q ?? a.q)} ${esc(a.u)}</b></div>
+      ${a.c || a.mano ? `<small class="alm-c">${a.c ? esc(a.c) : ''}${a.c && a.mano ? ' · ' : ''}${a.mano ? 'añadido a mano' : ''}</small>` : ''}
+      <div class="alm-sa-f">${f0 ? `<span class="alm-sa-mini" data-smini="${esc(f0.id)}"></span>` : ''}<div class="alm-sa-e">${estado}</div>
+        <button type="button" class="btn ghost sm" data-sal-art="${i}">${(l.fotos || []).length || l.lote || l.fe ? 'Editar ›' : '📷 Hacer foto'}</button></div>
+    </li>`;
+  }).join('');
+  const prods = [...new Map((ctx.productosDe(f) || []).map(p => [p.d, p])).values()].sort((a, b) => a.d.localeCompare(b.d, 'es'));
+  return `${cab}<p class="veh-sub">Salida ${esc(s.num)} · en curso</p>${selectores()}
+    <div class="alm-info"><b>${arts.length} artículo${arts.length === 1 ? '' : 's'}</b> en esta salida · ${nF} con foto · ${arts.length - nR} completo${arts.length - nR === 1 ? '' : 's'}</div>
+    <span class="veh-sec" style="margin-top:4px">Artículos que salen</span>
+    ${arts.length ? `<ul class="alm-lista">${items}</ul>` : '<div class="empty"><p>Todavía no hay artículos. Añádelos a mano abajo.</p></div>'}
+    <div class="card veh-form">
+      <span class="veh-lb">＋ Añadir artículo a mano</span>
+      <div class="alm-add alm-add2"><input class="field" id="sal-md" list="sal-prods" placeholder="Busca por nombre o código" value="${esc(sMano.d)}" autocomplete="off"><input class="field" id="sal-mq" inputmode="decimal" placeholder="Cant." value="${esc(sMano.q)}"></div>
+      <datalist id="sal-prods">${prods.map(p => `<option value="${esc(p.d)}">${esc(p.c)} · ${esc(p.g)}</option>`).join('')}</datalist>
+      <button type="button" class="btn ghost" data-sal-mano>Añadir</button>
+      <p class="hint" style="margin:0">Para algo que sale de ${esc(s.g)} y no viene en la lista del día.</p>
+    </div>
+    <p class="veh-err" ${sErr ? '' : 'hidden'}>${esc(sErr)}</p>
+    <button type="button" class="btn veh-verde alm-ancho" data-sal-guardar>${sConf ? `${nR} sin completar o para revisar · toca otra vez para guardar igual` : '✓ Guardar salida'}</button>
+    <p class="hint" style="margin:0;text-align:center">Se puede guardar con artículos en «Revisar»: quedan marcados en el informe.</p>
+    <button type="button" class="alm-borrar" data-sal-borrar>${sBorrar ? '¿Seguro? Toca otra vez para eliminar la salida' : 'Eliminar esta salida'}</button>`;
+}
+
+function pSalArt() {
+  const s = sals[sSel]; if (!s || !(s.arts || [])[sIdx]) return `${atras('sal', 'Salidas')}<div class="empty"><p>Cargando…</p></div>`;
+  const a = s.arts[sIdx], l = linDe(s, sIdx), fotos = l.fotos || [];
+  const volver = guardada(s) ? 'sver' : 'sal';
+  return `${atras(volver, `Salida ${s.num}`)}<h2 class="veh-tit">${esc(a.d)}</h2>
+    <p class="veh-sub">Sale: ${fmtQ(l.q ?? a.q)} ${esc(a.u)} · Almacén ${esc(s.g)} · ${esc(fmtFecha(s.fecha))}</p>
+    <div class="card veh-form">
+      <span class="veh-sec">Fotos · caja y etiqueta</span>
+      <div class="veh-miniaturas veh-fotos alm-sfotos">
+        ${fotos.map((f, i) => `<button type="button" class="veh-mini-foto" data-foto="${esc(f.id)}" data-foto-tit="${esc(a.d)} · foto ${i + 1}" data-smini="${esc(f.id)}"><span>${i === 0 ? 'Caja' : i === 1 ? 'Etiqueta' : `Foto ${i + 1}`}</span></button>`).join('')}
+        ${fotos.length < MAX_FOTOS_ART ? `<label class="alm-sfoto-add">${sSub ? 'Subiendo…' : '📷<span>Hacer foto</span>'}<input type="file" accept="image/*" capture="environment" id="sal-foto" hidden ${sSub ? 'disabled' : ''}></label>` : ''}
+      </div>
+      <p class="hint" style="margin:0">${MODO === 'real' ? `Se guardan en Drive: Almacén / Salidas / ${esc(s.fecha)} / ${esc(s.num)}.` : 'Modo prueba: las fotos no se suben a Drive.'}</p>
+    </div>
+    <div class="card veh-form">
+      <span class="veh-sec">Trazabilidad (de la etiqueta)</span>
+      <label><span class="veh-lb">Lote</span><input class="field" id="sal-lote" value="${esc(l.lote)}" placeholder="Ej. J2611" autocomplete="off" maxlength="40"></label>
+      <span class="veh-lb">Tipo de fecha</span>
+      <div class="veh-seg${l.tipo ? ' elegido' : ''}">${Object.entries(TIPOS).map(([k, v]) => `<button type="button" class="${l.tipo === k ? 'on bien' : ''}" aria-pressed="${l.tipo === k}" data-sal-tipo="${k}">${l.tipo === k ? '✓ ' : ''}${v}</button>`).join('')}</div>
+      <div class="veh-dos">
+        <label><span class="veh-lb">Fecha</span><input class="field" id="sal-fe" type="date" value="${esc(l.fe)}"></label>
+        <label><span class="veh-lb">Cantidad que sale</span><input class="field alm-rec" id="sal-q" inputmode="decimal" value="${esc(String(l.q ?? a.q).replace('.', ','))}"></label>
+      </div>
+    </div>
+    <div class="card veh-form alm-revbox${aRevisar(l) ? ' on' : ''}">
+      <label class="alm-chk"><input type="checkbox" id="sal-rev" ${l.rev ? 'checked' : ''}> ⚠ Marcar para revisar</label>
+      ${l.rev ? `<label><span class="veh-lb">Motivo</span><input class="field" id="sal-mot" value="${esc(l.mot)}" placeholder="Fecha ilegible, etiqueta rota…" maxlength="120"></label>` : ''}
+      ${faltas(l).length ? `<p class="hint" style="margin:0">Queda en «Revisar» mientras: ${esc(faltas(l).join(', '))}.</p>` : ''}
+    </div>
+    <p class="veh-err" ${sErr ? '' : 'hidden'}>${esc(sErr)}</p>
+    <button type="button" class="btn alm-ancho" data-sal-listo>Listo · volver a la salida</button>
+    ${!guardada(s) && a.mano ? '<button type="button" class="alm-borrar" data-sal-quitar>Quitar este artículo de la salida</button>' : ''}`;
+}
+
+function pSalVer() {
+  const s = sals[sSel]; if (!s) return `${atras('menu', 'Almacén')}<div class="empty"><p>Cargando la salida…</p></div>`;
+  const arts = s.arts || [], fotos = arts.reduce((n, _, i) => n + (linDe(s, i).fotos || []).length, 0), nR = nRevisar(s);
+  return `${atras('menu', 'Almacén')}
+    <div class="card alm-ok"><b>✓ Salida guardada</b><span class="alm-num">${esc(s.num)}</span>
+      <span>Almacén ${esc(s.g)} · Fecha de salida ${esc(fmtFecha(s.fecha))}</span>
+      <span class="alm-c">Guardada por ${esc(s.guardada && s.guardada.nombre || '')} · ${esc(cuando(s.guardada && s.guardada.ts))}</span></div>
+    <div class="alm-chips"><span>${arts.length} artículo${arts.length === 1 ? '' : 's'}</span><span>${fotos} foto${fotos === 1 ? '' : 's'}</span>${nR ? `<span class="w">${nR} para revisar</span>` : ''}</div>
+    <span class="veh-sec" style="margin-top:4px">Fotos guardadas por artículo</span>
+    <ul class="alm-lista">${arts.map((a, i) => { const l = linDe(s, i), rev = aRevisar(l), f0 = (l.fotos || [])[0];
+      return `<li class="alm-sa${rev ? ' rev' : ''}"><div class="alm-sa-f">${f0 ? `<button type="button" class="alm-sa-mini" data-foto="${esc(f0.id)}" data-foto-tit="${esc(a.d)}" data-smini="${esc(f0.id)}" aria-label="Ver foto"></button>` : '<span class="alm-sa-mini vacia"></span>'}
+        <div class="alm-sa-e"><b>${esc(a.d)}</b><span class="${rev ? 'alm-rev-m' : 'alm-c'}">${fmtQ(l.q ?? a.q)} ${esc(a.u)}${fmtTraz(l) ? ' · ' + esc(fmtTraz(l)) : ''}${rev ? ' · Revisar: ' + esc(motivo(l)) : ''}</span></div>
+        ${rev ? `<button type="button" class="btn ghost sm" data-sal-art="${i}">Corregir ›</button>` : ''}</div></li>`; }).join('')}</ul>
+    <button type="button" class="btn veh-verde alm-ancho" data-sal-informe>📄 Informe de salida (PDF)</button>
+    <p class="hint" style="margin:0;text-align:center">Reparto no cambia: sigue con su flujo de siempre.</p>`;
+}
+
+function cargarMinisSal() {
+  document.querySelectorAll('#almacen [data-smini]').forEach(b => {
+    urlFoto(b.dataset.smini).then(url => { if (b.isConnected) { b.style.backgroundImage = `url("${url}")`; b.classList.add('lista'); } }).catch(() => b.classList.add('falla'));
+  });
+}
+
+/* ---------- guardar ---------- */
+function siguienteN(g, f) { return salidasDe(g, f).reduce((m, s) => Math.max(m, Number(s.n) || 0), 0) + 1; }
+async function empezarSalida() {
+  if (sCreando) return;
+  const g = sG, f = fechaSal();
+  const arts = listaDia(g, f).map(p => ({ c: p.c || '', d: p.d, q: Number(p.q), u: unidad(p), mano: false }));
+  sCreando = true; sErr = ''; pintar();
+  try {
+    // El número del día se reserva en una transacción para que dos personas no saquen el mismo.
+    const id = await runTransaction(db, async tx => {
+      let n = siguienteN(g, f), id;
+      for (;; n++) { id = `${g}__${f}__${String(n).padStart(3, '0')}`; const x = await tx.get(doc(db, 'almacen_salidas', id)); if (!x.exists()) break; }
+      tx.set(doc(db, 'almacen_salidas', id), { g, fecha: f, n, num: `${g}-${String(n).padStart(3, '0')}`, estado: 'abierta', arts, lin: arts.map(a => ({ fotos: [], lote: '', tipo: '', fe: '', q: a.q, rev: false, mot: '' })), alta: ctx.firma() });
+      return id;
+    });
+    sSel = id; ctx.toast('Salida empezada');
+  } catch (e) { console.error(e); sErr = msgError(e); }
+  finally { sCreando = false; pintar(); }
+}
+function guardarLin(s, inmediato) {
+  clearTimeout(sT);
+  const lin = (s.arts || []).map((_, i) => linDe(s, i));
+  const go = () => setDoc(doc(db, 'almacen_salidas', s.id), { lin }, { merge: true }).catch(e => { console.error(e); sErr = msgError(e); pintar(); });
+  if (inmediato) return go();
+  sT = setTimeout(go, 500);
+}
+function linEdit(s) { const l = linDe(s, sIdx); s.lin = (s.arts || []).map((_, i) => i === sIdx ? l : linDe(s, i)); return l; }
+async function guardarSalida(s) {
+  const nR = nRevisar(s);
+  if (!(s.arts || []).length) { sErr = 'Añade al menos un artículo.'; pintar(); return; }
+  if (nR && !sConf) { sConf = true; pintar(); return; }
+  clearTimeout(sT);
+  try {
+    await setDoc(doc(db, 'almacen_salidas', s.id), { lin: (s.arts || []).map((_, i) => linDe(s, i)), estado: 'guardada', guardada: ctx.firma() }, { merge: true });
+    sConf = false; pant = 'sver'; pintar(); scrollTo(0, 0); ctx.toast(`Salida ${s.num} guardada`);
+  } catch (e) { console.error(e); sErr = msgError(e); pintar(); }
+}
+async function anadirMano(s) {
+  const d = sMano.d.trim(), q = numero(sMano.q);
+  if (!d || !(q > 0)) { sErr = 'Escribe el artículo y una cantidad mayor que 0.'; pintar(); return; }
+  const p = (ctx.productosDe(s.fecha) || []).find(x => x.d === d || x.c === d);
+  const a = { c: p ? p.c || '' : '', d: p ? p.d : d, q, u: p ? unidad(p) : 'uds', mano: true };
+  const arts = [...(s.arts || []), a], lin = [...(s.arts || []).map((_, i) => linDe(s, i)), { fotos: [], lote: '', tipo: '', fe: '', q, rev: false, mot: '' }];
+  try { await setDoc(doc(db, 'almacen_salidas', s.id), { arts, lin }, { merge: true }); sMano = { d: '', q: '' }; sErr = ''; ctx.toast('Artículo añadido'); }
+  catch (e) { console.error(e); sErr = msgError(e); pintar(); }
+}
+
+/* ---------- informe de salida ---------- */
+async function htmlInformeSal(s) {
+  const arts = s.arts || [];
+  const urls = await Promise.all(arts.map((_, i) => { const f = (linDe(s, i).fotos || [])[0]; return f ? urlFoto(f.id).catch(() => null) : null; }));
+  const nR = nRevisar(s), uds = arts.reduce((t, a, i) => t + (Number(linDe(s, i).q ?? a.q) || 0), 0);
+  const nFotos = arts.reduce((n, _, i) => n + (linDe(s, i).fotos || []).length, 0);
+  return `<div class="vp-cab"><div><b>Distribuciones Antonio Viña</b><span>Informe de salida</span></div><div class="vp-f">${esc(fmtFecha(s.fecha))}<br>Almacén ${esc(s.g)}</div></div>
+    <h1>Salida ${esc(s.num)}</h1>
+    <table><tr><th>Almacén</th><td>${esc(s.g)}${s.g === PROPIO ? ' · Propio' : ''}</td></tr><tr><th>Fecha de salida</th><td>${esc(fmtFecha(s.fecha))}</td></tr>
+      <tr><th>Guardada por</th><td>${esc(s.guardada && s.guardada.nombre || '—')} · ${esc(cuando(s.guardada && s.guardada.ts))}</td></tr></table>
+    <h2>Artículos</h2>
+    <table class="vp-check vp-sal"><tr><th>Foto</th><th>Artículo</th><td><b>Sale</b></td><td><b>Lote</b></td><td><b>Fecha</b></td></tr>
+      ${arts.map((a, i) => { const l = linDe(s, i), rev = aRevisar(l);
+        return `<tr${rev ? ' style="background:#fff8d6"' : ''}><th>${urls[i] ? `<img src="${urls[i]}" alt="" style="width:56px;height:56px;object-fit:cover">` : '—'}</th>
+          <th>${esc(a.d)}${a.c ? ` <small>(${esc(a.c)})</small>` : ''}${rev ? `<br><b style="color:#8a5a00">Revisar: ${esc(motivo(l))}</b>` : ''}</th>
+          <td>${fmtQ(l.q ?? a.q)} ${esc(a.u)}</td><td>${esc(l.lote || '—')}</td><td>${l.fe ? `${esc(TIPOS[l.tipo] || 'Fecha')} ${esc(fmtFecha(l.fe))}` : '—'}</td></tr>`; }).join('')}</table>
+    <p><b>${arts.length} artículo${arts.length === 1 ? '' : 's'} · ${fmtQ(uds)} uds · ${nFotos} foto${nFotos === 1 ? '' : 's'}</b>${nR ? ` · <b style="color:#8a5a00">${nR} pendiente${nR === 1 ? '' : 's'} de revisar</b>` : ''}</p>
+    <p class="vp-pie">Las fotos completas (caja y etiqueta) están en Drive: Almacén / Salidas / ${esc(s.fecha)} / ${esc(s.num)}. Salida empezada por ${esc(s.alta && s.alta.nombre || '')} · ${esc(cuando(s.alta && s.alta.ts))}</p>
+    <div class="vp-firmas"><span>Firma de quien prepara</span><span>Firma de quien recibe</span></div>`;
+}
+
+/* ---------- eventos de Salidas (devuelven true si los atienden) ---------- */
+function clicSal(e) {
+  const t = e.target.closest('[data-alm-sal-ir],[data-alm-sal],[data-sal-empezar],[data-sal-art],[data-sal-tipo],[data-sal-listo],[data-sal-mano],[data-sal-guardar],[data-sal-borrar],[data-sal-quitar],[data-sal-informe]');
+  if (!t || !el || !el.contains(t)) return false;
+  const d = t.dataset, s = sals[sSel];
+  if ('almSalIr' in d) { pant = 'sal'; sSel = null; sErr = ''; sConf = false; sBorrar = false; pintar(); scrollTo(0, 0); return true; }
+  if (d.almSal) { const x = sals[d.almSal]; if (!x) return true; sSel = x.id; sG = x.g; sF = x.fecha; sErr = ''; sConf = false; sBorrar = false; pant = guardada(x) ? 'sver' : 'sal'; pintar(); scrollTo(0, 0); return true; }
+  if ('salEmpezar' in d) { empezarSalida(); return true; }
+  if (!s && !('salListo' in d)) { const a = abiertaDe(sG, fechaSal()); if (a) sSel = a.id; }
+  const S = sals[sSel]; if (!S) return true;
+  if (d.salArt !== undefined) { sIdx = Number(d.salArt); sErr = ''; pant = 'sart'; pintar(); scrollTo(0, 0); return true; }
+  if (d.salTipo) { const l = linEdit(S); l.tipo = l.tipo === d.salTipo ? '' : d.salTipo; pintar(); guardarLin(S); return true; }
+  if ('salListo' in d) { guardarLin(S, true); pant = guardada(S) ? 'sver' : 'sal'; sErr = ''; pintar(); scrollTo(0, 0); return true; }
+  if ('salMano' in d) { anadirMano(S); return true; }
+  if ('salGuardar' in d) { guardarSalida(S); return true; }
+  if ('salInforme' in d) { abrirHoja({ titulo: `Informe de salida ${S.num}`, html: htmlInformeSal(S) }); return true; }
+  if ('salQuitar' in d && !guardada(S)) {
+    const arts = S.arts.filter((_, i) => i !== sIdx), lin = S.arts.map((_, i) => linDe(S, i)).filter((_, i) => i !== sIdx);
+    setDoc(doc(db, 'almacen_salidas', S.id), { arts, lin }, { merge: true }).then(() => { pant = 'sal'; pintar(); ctx.toast('Artículo quitado'); }).catch(er => { console.error(er); sErr = msgError(er); pintar(); });
+    return true;
+  }
+  if ('salBorrar' in d && !guardada(S)) {
+    if (!sBorrar) { sBorrar = true; pintar(); return true; }
+    deleteDoc(doc(db, 'almacen_salidas', S.id)).then(() => { ctx.toast(`Salida ${S.num} eliminada`); sSel = null; sBorrar = false; pintar(); }).catch(er => { console.error(er); sErr = msgError(er); pintar(); });
+    return true;
+  }
+  return true;
+}
+function escribirSal(e) {
+  const id = e.target.id;
+  if (id === 'sal-md') { sMano.d = e.target.value; return true; }
+  if (id === 'sal-mq') { sMano.q = e.target.value; return true; }
+  if (!['sal-lote', 'sal-q', 'sal-mot'].includes(id)) return false;
+  const S = sals[sSel]; if (!S) return true;
+  const l = linEdit(S);
+  if (id === 'sal-lote') l.lote = e.target.value;
+  else if (id === 'sal-mot') l.mot = e.target.value;
+  else { const v = numero(e.target.value); if (Number.isFinite(v) && v >= 0) l.q = v; }
+  guardarLin(S); return true;
+}
+async function cambiarSal(e) {
+  const id = e.target.id;
+  if (id === 'sal-g') { sG = e.target.value; sSel = (abiertaDe(sG, fechaSal()) || {}).id || null; sErr = ''; sConf = false; sBorrar = false; pintar(); return true; }
+  if (id === 'sal-f') { sF = e.target.value; sSel = (abiertaDe(sG, fechaSal()) || {}).id || null; sErr = ''; sConf = false; sBorrar = false; pintar(); return true; }
+  const S = sals[sSel];
+  if (id === 'sal-fe' || id === 'sal-rev' || id === 'sal-lote' || id === 'sal-mot') {
+    if (!S) return true; const l = linEdit(S);
+    if (id === 'sal-fe') l.fe = e.target.value;
+    else if (id === 'sal-rev') { l.rev = e.target.checked; if (!l.rev) l.mot = ''; }
+    else if (id === 'sal-lote') l.lote = e.target.value.trim();
+    else l.mot = e.target.value.trim();
+    guardarLin(S); pintar(); return true;
+  }
+  if (id === 'sal-foto') {
+    const file = e.target.files && e.target.files[0]; if (!S || !file || sSub) return true;
+    const l = linDe(S, sIdx);
+    if ((l.fotos || []).length >= MAX_FOTOS_ART) { sErr = `Máximo ${MAX_FOTOS_ART} fotos por artículo.`; pintar(); return true; }
+    if (MODO !== 'real') { sErr = 'Modo prueba: las fotos no se suben a Drive.'; pintar(); return true; }
+    sSub = true; sErr = ''; pintar();
+    try {
+      const blob = await comprimir(file), url = URL.createObjectURL(blob);
+      const [a] = await subirAlm({ fecha: S.fecha, prov: S.g, num: S.num, tipo: 'Salida', art: S.arts[sIdx].c || S.arts[sIdx].d }, [blob]);
+      guardarEnCache(a.id, url);
+      const S2 = sals[sSel] || S, l2 = linEdit(S2); l2.fotos = [...(l2.fotos || []), { id: a.id, nombre: a.nombre }];
+      await guardarLin(S2, true); ctx.toast('Foto guardada');
+    } catch (er) { console.error(er); sErr = msgError(er); }
+    finally { sSub = false; pintar(); }
+    return true;
+  }
+  return false;
 }
