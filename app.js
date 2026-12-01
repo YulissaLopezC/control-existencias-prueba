@@ -66,7 +66,7 @@ let veh = null, vehCargando = null;
 function conVehiculos(fn) {
   if (!esOficina()) return;
   if (veh) { fn(veh); return; }
-  if (!vehCargando) vehCargando = import('./vehiculos.js?v=9').then(m => { m.initVehiculos({ firma, toast: t => toast(t), hoy }); veh = m; return m; })
+  if (!vehCargando) vehCargando = import('./vehiculos.js?v=10').then(m => { m.initVehiculos({ firma, toast: t => toast(t), hoy }); veh = m; return m; })
     .catch(e => { console.error('vehiculos.js', e); vehCargando = null; toast('No se pudo abrir Vehículos'); });
   vehCargando.then(m => m && fn(m));
 }
@@ -90,7 +90,7 @@ function datosEntrega(n) {
 function abrirEntregaCli(n) {
   if (!esDev()) return;
   const datos = datosEntrega(n); if (!datos) { toast('No se encontró el cliente en el día'); return; }
-  if (!entCargando) entCargando = import('./entrega.js?v=1');
+  if (!entCargando) entCargando = import('./entrega.js?v=2');
   entCargando.then(m => m.abrirEntrega(datos))
     .catch(e => { console.error('entrega.js', e); entCargando = null; toast('No se pudo abrir la confirmación de entrega'); });
 }
@@ -98,7 +98,7 @@ let alm = null, almCargando = null;
 function conAlmacen(fn) {
   if (!verAlmacen()) return;
   if (alm) { fn(alm); return; }
-  if (!almCargando) almCargando = import('./almacen.js?v=2').then(m => { m.initAlmacen({ firma, toast: t => toast(t), hoy,
+  if (!almCargando) almCargando = import('./almacen.js?v=3').then(m => { m.initAlmacen({ firma, toast: t => toast(t), hoy,
     fechas: () => dias.map(d => d.id), productosDe: f => f === fecha && dia ? dia.productos : ((dias.find(d => d.id === f) || {}).productos || []) }); alm = m; return m; })
     .catch(e => { console.error('almacen.js', e); almCargando = null; toast('No se pudo abrir Almacén'); });
   almCargando.then(m => m && fn(m));

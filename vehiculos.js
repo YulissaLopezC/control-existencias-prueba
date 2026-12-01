@@ -269,6 +269,12 @@ function pTal(v) {
     </div>`;
 }
 
+// En el iPhone el aviso «afterprint» llega antes de que el teléfono prepare la impresión; si en ese
+// momento se quitaba el modo impresión, salía impresa la pantalla (como una captura). Por eso el modo
+// impresión (que solo actúa al imprimir) se pone al abrir la hoja y se quita solo al cerrarla, y se
+// espera a que la pantalla esté lista antes de abrir el cuadro de impresión.
+const listoParaImprimir = () => new Promise(ok => requestAnimationFrame(() => requestAnimationFrame(() => setTimeout(ok, 60))));
+
 // Hoja de recepción: primero se ve dentro de la app (vista previa a pantalla completa) y desde ahí
 // se imprime o se guarda en PDF con el navegador. Al cerrar, la hoja se quita.
 async function abrirHoja(r, v, locales = {}) {
@@ -279,7 +285,7 @@ async function abrirHoja(r, v, locales = {}) {
   el.innerHTML = `<div class="vp-barra vp-arriba"><b>Hoja de recepción</b><button type="button" class="vp-x" data-veh-hoja-cerrar aria-label="Cerrar">✕</button></div>
     <div class="vp-hoja"><p class="vp-cargando">Preparando la hoja…</p></div>
     <div class="vp-barra vp-abajo"><button type="button" class="btn veh-verde" data-veh-hoja-imprimir disabled>🖨️ Imprimir / Guardar PDF</button><button type="button" class="btn ghost" data-veh-hoja-cerrar>Cerrar</button></div>`;
-  document.body.appendChild(el); document.body.classList.add('veh-hoja-abierta');
+  document.body.appendChild(el); document.body.classList.add('veh-hoja-abierta', 'veh-imprimir');
   const fs = fotosCon(r, v);
   const urls = await Promise.all(fs.map(f => (locales[f.rol] ? Promise.resolve(locales[f.rol]) : urlFoto(f.id)).catch(() => null)));
   if (!el.isConnected) return;
@@ -297,12 +303,10 @@ function cerrarHoja() {
   const el = document.getElementById('veh-print'); if (el) el.remove();
   document.body.classList.remove('veh-hoja-abierta', 'veh-imprimir');
 }
-function imprimirHoja() {
+async function imprimirHoja() {
   document.body.classList.add('veh-imprimir');
-  const fin = () => { document.body.classList.remove('veh-imprimir'); removeEventListener('afterprint', fin); };
-  addEventListener('afterprint', fin);
-  print();
-  setTimeout(() => addEventListener('focus', fin, { once: true }), 500);
+  await listoParaImprimir();
+  if (document.getElementById('veh-print')) print();
 }
 addEventListener('keydown', e => { if (e.key === 'Escape' && document.getElementById('veh-print')) cerrarHoja(); });
 

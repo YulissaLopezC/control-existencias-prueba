@@ -13,7 +13,7 @@
 // Archivos en Drive: Almacén / Entradas / PROV / NUM y Almacén / Salidas / FECHA / ALM-NNN.
 import { db, auth, doc, collection, setDoc, deleteDoc, onSnapshot, runTransaction, MODO } from './fb.js?v=29';
 import { urlFoto, guardarEnCache } from './visor.js?v=2';
-import { abrirHoja } from './hoja.js?v=1';
+import { abrirHoja } from './hoja.js?v=2';
 
 const SCRIPT_URL = 'https://script.google.com/macros/s/AKfycbwVvZly3YpUWv5W-vFE8PZT1y0Pf2zZhLpNcDmPLLlMcg0gnNpzDDE_ln-dB0tuGQA/exec';
 const LADO_MAX = 1600, CALIDAD = 0.72, MAX_FOTOS = 10, MAX_PDF = 8 * 1024 * 1024;

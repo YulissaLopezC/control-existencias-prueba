@@ -107,10 +107,17 @@ function papelTicket(copia) {
 const bultos = () => D.lineas.reduce((s, l) => s + (l.q || 0), 0);
 const papel = () => fmt === 'a4' ? papelA4() : papelTicket('');
 
+// En el iPhone el aviso «afterprint» llega antes de que el teléfono prepare la impresión; si en ese
+// momento se quitaba el modo impresión, salía impresa la pantalla (como una captura). Por eso el modo
+// impresión (que solo actúa al imprimir) se pone al abrir la hoja y se quita solo al cerrarla, y se
+// espera a que la pantalla esté lista antes de abrir el cuadro de impresión.
+const listoParaImprimir = () => new Promise(ok => requestAnimationFrame(() => requestAnimationFrame(() => setTimeout(ok, 60))));
+
 /* ---------- pantalla ---------- */
 export function cerrarEntrega() {
   const el = document.getElementById('ent-hoja'); if (el) el.remove();
   document.body.classList.remove('ent-abierta', 'ent-imprimir');
+  const pg = document.getElementById('ent-page'); if (pg) pg.textContent = '';
   D = null; firma = null; obs = '';
 }
 export function abrirEntrega(datos) {
@@ -137,7 +144,7 @@ export function abrirEntrega(datos) {
       <p class="ent-hint" id="ent-hint"></p>
     </div>
     <div class="ent-imp" id="ent-imp"></div>`;
-  document.body.appendChild(el); document.body.classList.add('ent-abierta');
+  document.body.appendChild(el); document.body.classList.add('ent-abierta', 'ent-imprimir');
   pintar(); prepararFirma();
 }
 function pintar() {
@@ -189,7 +196,7 @@ function preguntarCopias() {
     <button type="button" class="btn ghost" data-ent-copias="0">Cancelar</button></div>`;
   el.appendChild(p);
 }
-function imprimir(copias) {
+async function imprimir(copias) {
   const imp = document.getElementById('ent-imp'); if (!imp) return;
   const docs = fmt === 'a4'
     ? (copias === 2 ? [papelA4(), papelA4()] : [papelA4()])
@@ -205,10 +212,8 @@ function imprimir(copias) {
     pg.textContent = `@page{size:58mm ${Math.ceil(alto + 4)}mm;margin:0}`;
   }
   document.body.classList.add('ent-imprimir');
-  const fin = () => { document.body.classList.remove('ent-imprimir'); pg.textContent = ''; removeEventListener('afterprint', fin); };
-  addEventListener('afterprint', fin);
-  print();
-  setTimeout(() => addEventListener('focus', fin, { once: true }), 500);
+  await listoParaImprimir();
+  if (document.getElementById('ent-hoja')) print();
 }
 
 /* ---------- eventos ---------- */
