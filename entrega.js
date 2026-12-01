@@ -108,7 +108,7 @@ function papelA4() {
 function papelTicket(copia) {
   const filas = D.lineas.map(l => `<div class="ln"><span class="b">${ESC(lineaQ(l))}</span><span>${ESC(l.desc)}${notaLinea(l).map(x => `<small>* ${ESC(x)}</small>`).join('')}<small>Ref. ${ESC(l.ref)}</small></span></div>`).join('');
   return `<div class="ent-tk">${copia ? `<div class="ent-copia">— ${ESC(copia)} —</div>` : ''}
-    <div class="c b">${ESC(D.empresa.toUpperCase())}</div><div class="c">Albarán de entrega</div><hr>
+    <div class="c b">${ESC(D.empresa.toUpperCase())}</div><div class="c">Nota de entrega</div><hr>
     <div class="b">${ESC(D.cliente)}</div><div>Cód. ${ESC(D.n)} · Pedido${D.pedidos.length > 1 ? 's' : ''} ${D.pedidos.map(ESC).join(', ')}</div>
     <div>Servicio: ${fF(D.fecha)}</div><hr>
     ${filas}<hr>
