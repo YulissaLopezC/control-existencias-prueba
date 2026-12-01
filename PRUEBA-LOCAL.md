@@ -61,3 +61,4 @@ Cada **pestaña** del navegador puede tener un usuario distinto, y se ven entre 
 11. Como **Yulissa** o **Don Antonio** (usuarios «dev»), en **Almacén → Salidas** elige Almacén **TU · Propio** y la fecha → «Empezar salida TU-001»: salen los artículos de la lista del día de TU. En cada artículo escribe lote, tipo y fecha (las fotos no se suben a Drive en modo prueba), añade otro a mano y toca «✓ Guardar salida» → «📄 Informe de salida».
 
 Para empezar de cero: botón **Borrar datos de prueba** en la franja amarilla.
+11. Como **Yulissa** o **Don Antonio** (usuarios dev), en **2 Clientes** cada cliente tiene «🧾 Confirmar entrega»: elige A4 o Ticket 58 mm, escribe observaciones, firma con el dedo y toca «Imprimir / Guardar PDF». Pregunta si va con copia para el cliente. Los chóferes no ven este botón.

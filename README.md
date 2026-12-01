@@ -34,6 +34,7 @@ Cada día es una lista nueva: la app abre siempre en el día de hoy (hora de Can
 - `index.html`, `styles.css` — interfaz.
 - `app.js` — lógica y conexión con Firebase.
 - `parser.js` — lectura de los PDF y cruce.
+- `entrega.js` — «🧾 Confirmar entrega» en 2 Clientes (EN PRUEBAS, solo usuarios dev): ticket de 58 mm (rollos de 55 a 58 mm) o A4, observaciones y firma del cliente; imprime con el cuadro del sistema. No guarda nada en la base de datos.
 - `firebase-config.js` — configuración pública del proyecto Firebase.
 - `fb.js` — conexión con Firebase (modo real, modo prueba con datos `prueba_` y modo local en `localhost`).
 - `demo/` — usuarios y base falsa para el modo prueba/local. `demo/usuarios.js` es también la lista de personas que usa la tarea «Crear usuarios» (los PIN de oficina que aparecen ahí son solo de prueba).

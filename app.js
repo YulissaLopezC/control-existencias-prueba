@@ -72,6 +72,28 @@ function conVehiculos(fn) {
 }
 // Almacén (MAQUETA: Entradas y Salidas): solo usuarios «dev» de oficina; almacen.js solo se descarga para ellos.
 const verAlmacen = () => esOficina() && esDev();
+// Confirmar entrega al cliente (ticket 58 mm o A4 con firma): EN PRUEBAS, solo usuarios «dev».
+// entrega.js solo se descarga cuando un usuario dev toca el botón.
+let entCargando = null;
+function datosEntrega(n) {
+  const c = clientesDia().find(x => x.n === String(n)); if (!c || !dia) return null;
+  const lineas = [];
+  dia.productos.forEach(pr => {
+    const as = pr.a.filter(a => c.pedidos.includes(a.p)); if (!as.length) return;
+    lineas.push({ ref: pr.c, desc: pr.d, um: isEK(pr) ? 'EK' : (pr.um || 'UNIDAD'),
+      pide: as.reduce((s, a) => s + a.q, 0), q: as.reduce((s, a) => s + lleva(pr, a), 0),
+      kg: isEK(pr) ? as.reduce((s, a) => s + kgCli(pr, a), 0) : 0 });
+  });
+  const ch = chofCli(c.n);
+  return { empresa: 'Distribuciones Antonio Viña', cliente: c.nombre, n: c.n, pedidos: c.pedidos, fecha, chofer: ch && !esUrgente(ch) ? nombreDe(ch) : '', lineas };
+}
+function abrirEntregaCli(n) {
+  if (!esDev()) return;
+  const datos = datosEntrega(n); if (!datos) { toast('No se encontró el cliente en el día'); return; }
+  if (!entCargando) entCargando = import('./entrega.js?v=1');
+  entCargando.then(m => m.abrirEntrega(datos))
+    .catch(e => { console.error('entrega.js', e); entCargando = null; toast('No se pudo abrir la confirmación de entrega'); });
+}
 let alm = null, almCargando = null;
 function conAlmacen(fn) {
   if (!verAlmacen()) return;
@@ -488,6 +510,7 @@ function renderClientes() {
       <div class="meta">${chipPrio}${cliExtra(c)}<span class="chip-st">${lineasDe(c)} productos</span>${alms.map(g => `<span class="chip-st" title="Almacén ${esc(g)}">${esc(g)}${chofAlm(g) ? ' · ' + esc(nombreDe(chofAlm(g)).split(' ')[0]) : ''}</span>`).join('')}</div>${menu}
       <button type="button" class="ver-prods" data-ver-prods="${esc(c.n)}" aria-expanded="${abierto}">${abierto ? '▴ Ocultar productos' : '▾ Ver productos'}</button>
       ${abierto ? productosClienteHTML(c) : ''}
+      ${esDev() ? `<button type="button" class="btn ghost sm ent-b" data-entrega="${esc(c.n)}">🧾 Confirmar entrega <small>(dev)</small></button>` : ''}
       <div class="clie-f">${chipChof(ch)}<span class="acc">${acc}</span></div>
     </article>`;
   }).join('');
@@ -518,6 +541,8 @@ $('#lista3').addEventListener('click', async e => {
   if (u) { u.disabled = true; if (await asignarCliente(u.dataset.urgente, URGENTE_UID)) toast('🚨 Queda en Urgente: otro chófer lo puede tomar'); u.disabled = false; return; }
   const s = e.target.closest('[data-soltar]');
   if (s) { if (await asignarCliente(s.dataset.soltar, null)) toast('Cliente liberado'); return; }
+  const en = e.target.closest('[data-entrega]');
+  if (en) { abrirEntregaCli(en.dataset.entrega); return; }
   // Tocar la tarjeta (fuera de botones, selector y de la lista ya abierta) despliega sus productos.
   if (e.target.closest('button:not([data-ver-prods]), select, .prio-menu, .cli-prods')) return;
   const card = e.target.closest('[data-cli]');
