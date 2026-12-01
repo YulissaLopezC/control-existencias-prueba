@@ -23,7 +23,7 @@ let ctx = null;                 // de app.js: firma(), toast(t), hoy()
 let vehs = {}, unsubV = null, errV = false;
 let regs = [], unsubR = null, regDe = null;
 let pant = 'lista', sel = null, q = '';
-let hoyV = {}, hoyListo = false, unsubH = null, eligiendo = false; // vehículo que lleva cada chófer hoy
+let hoyV = {}, hoyListo = false, unsubH = null, eligiendo = false, soltando = false; // vehículo que lleva cada chófer hoy
 let rep = { foto: null, km: '', nota: '', error: '', enviando: false };
 const MAX_INC = 6;
 const manVacio = () => ({ km: '', doc: '', lim: null, inc: '', fotos: [], desc: '', error: '', enviando: false });
@@ -80,6 +80,13 @@ async function elegirVeh(id) {
   try { await setDoc(doc(db, 'config', 'vehiculosHoy'), { [f.uid]: x }, { merge: true }); ctx.toast(`🔑 Hoy llevas ${vehs[id] ? vehs[id].modelo : id}`); }
   catch (e) { errGuardar(e); }
 }
+// «Soltar»: el chófer deja el vehículo sin elegir otro (ya no sale como suyo hoy).
+async function soltarVeh() {
+  const f = ctx.firma(), v = vehs[miVeh()];
+  hoyV = { ...hoyV, [f.uid]: null }; soltando = false; eligiendo = false; q = ''; sel = null; suscribirRegistros(null); pant = 'lista'; pintar(); scrollTo(0, 0);
+  try { await setDoc(doc(db, 'config', 'vehiculosHoy'), { [f.uid]: null }, { merge: true }); ctx.toast(`Has soltado ${v ? v.modelo + ' · ' + v.matricula : 'el vehículo'}`); }
+  catch (e) { errGuardar(e); }
+}
 function suscribir() {
   suscribirHoy();
   if (unsubV) return;
@@ -92,7 +99,7 @@ export function reiniciarVehiculos() {
   if (unsubV) { unsubV(); unsubV = null; }
   if (unsubR) { unsubR(); unsubR = null; }
   if (unsubH) { unsubH(); unsubH = null; }
-  hoyV = {}; hoyListo = false; eligiendo = false;
+  hoyV = {}; hoyListo = false; eligiendo = false; soltando = false;
   vehs = {}; regs = []; regDe = null; errV = false;
   pant = 'lista'; sel = null; q = ''; ficha = null; pegado = null; editando = null;
   limpiarRep(); limpiarMan(); limpiarTal(); limpiarSal(); cerrarHoja();
@@ -135,7 +142,7 @@ const atras = (a, t) => `<button type="button" class="veh-atras" data-veh-ir="${
 const cab = v => `<h2 class="veh-tit">${esc(v.modelo)}</h2><p class="veh-sub">${esc(v.matricula)}</p>`;
 
 function pLista() {
-  if (!ofi()) return `<h2 class="veh-tit">¿Qué vehículo llevas hoy?</h2><p class="veh-sub">Se elige una vez al día y se puede cambiar después.</p>
+  if (!ofi()) return `<h2 class="veh-tit">¿Qué vehículo llevas hoy?</h2><p class="veh-sub">${miVeh() ? 'Se elige una vez al día y se puede cambiar después.' : 'Ahora mismo no llevas ningún vehículo. Elige uno para registrar repostajes, taller o mantenimiento.'}</p>
     ${eligiendo && miVeh() ? `<button type="button" class="veh-atras" data-veh-no-cambiar>‹ Seguir con ${esc(vehs[miVeh()].modelo)} · ${esc(vehs[miVeh()].matricula)}</button>` : ''}
     <div class="veh-q"><input class="field" id="veh-q" type="text" enterkeyhint="search" placeholder="Buscar por modelo o matrícula" autocomplete="off" value="${esc(q)}" aria-label="Buscar vehículo">
     <button type="button" class="veh-q-x" data-veh-borrar aria-label="Borrar búsqueda" ${q ? '' : 'hidden'}>✕</button></div>
@@ -157,7 +164,7 @@ function pintarLista() {
 function pVeh(v) {
   const n = regs.length, abierta = enTaller();
   return `${ofi() ? `${atras('lista', 'Vehículos')}${cab(v)}`
-    : `<div class="veh-llave"><span class="veh-ico">🔑</span><span><small>Hoy llevas</small><b>${esc(v.modelo)} · ${esc(v.matricula)}</b></span><button type="button" class="btn ghost sm" data-veh-cambiar>Cambiar</button></div>`}
+    : `<div class="veh-llave"><span class="veh-ico">🔑</span><span><small>Hoy llevas</small><b>${esc(v.modelo)} · ${esc(v.matricula)}</b></span><span class="veh-llave-b"><button type="button" class="btn ghost sm" data-veh-cambiar>Cambiar</button><button type="button" class="btn ghost sm veh-soltar${soltando ? ' seguro' : ''}" data-veh-soltar>${soltando ? '¿Seguro? Toca otra vez' : 'Soltar'}</button></span></div>`}
     ${abierta ? `<button type="button" class="veh-entaller" data-veh-ficha="${esc(abierta.id)}">🔧 En taller desde el ${esc(fmtFecha(abierta.fechaVisita || abierta.fecha))} · ${diasTxt(abierta)}<small>${esc(abierta.taller || '')} · ${esc(abierta.motivo || '')} · toca para registrar la salida</small></button>` : ''}
     <div class="veh-acc">
       <button type="button" class="veh-big rep" data-veh-ir="rep"><span class="veh-ico">⛽</span>Repostaje</button>
@@ -631,10 +638,12 @@ function pSal(v) {
 
 /* ================= eventos ================= */
 function clic(e) {
-  const t = e.target.closest('[data-veh-sel],[data-veh-ir],[data-veh-pronto],[data-veh-borrar],[data-veh-quitar],[data-veh-guardar],[data-veh-revisar],[data-veh-cargar],[data-veh-cancelar],[data-veh-anadir],[data-veh-editar],[data-veh-ed-ok],[data-veh-ed-no],[data-veh-activo],[data-veh-man],[data-veh-man-quitar],[data-veh-man-guardar],[data-veh-ficha],[data-veh-pdf],[data-veh-tal-sig],[data-veh-tal-paso],[data-veh-tal-quitar],[data-veh-tal-guardar],[data-veh-hoja-cerrar],[data-veh-hoja-imprimir],[data-veh-sal],[data-veh-sal-guardar],[data-veh-sal-quitar],[data-veh-firma-borrar],[data-veh-elegir],[data-veh-cambiar],[data-veh-no-cambiar]');
+  const t = e.target.closest('[data-veh-sel],[data-veh-ir],[data-veh-pronto],[data-veh-borrar],[data-veh-quitar],[data-veh-guardar],[data-veh-revisar],[data-veh-cargar],[data-veh-cancelar],[data-veh-anadir],[data-veh-editar],[data-veh-ed-ok],[data-veh-ed-no],[data-veh-activo],[data-veh-man],[data-veh-man-quitar],[data-veh-man-guardar],[data-veh-ficha],[data-veh-pdf],[data-veh-tal-sig],[data-veh-tal-paso],[data-veh-tal-quitar],[data-veh-tal-guardar],[data-veh-hoja-cerrar],[data-veh-hoja-imprimir],[data-veh-sal],[data-veh-sal-guardar],[data-veh-sal-quitar],[data-veh-firma-borrar],[data-veh-elegir],[data-veh-cambiar],[data-veh-no-cambiar],[data-veh-soltar]');
   if (!t) return;
   const d = t.dataset;
   if (d.vehSel) { sel = d.vehSel; suscribirRegistros(sel); pant = 'veh'; pintar(); scrollTo(0, 0); return; }
+  if ('vehSoltar' in d) { if (!soltando) { soltando = true; pintar(); return; } soltarVeh(); return; }
+  if (soltando) { soltando = false; }
   if (d.vehElegir) { elegirVeh(d.vehElegir); return; }
   if ('vehCambiar' in d) { eligiendo = true; q = ''; pant = 'lista'; pintar(); scrollTo(0, 0); return; }
   if ('vehNoCambiar' in d) { eligiendo = false; pant = 'veh'; pintar(); scrollTo(0, 0); return; }
