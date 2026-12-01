@@ -131,31 +131,35 @@ service cloud.firestore {
       allow write: if esOficina();
     }
 
-    // Vehículos (MAQUETA): por ahora solo oficina los ve y los gestiona.
-    // Los registros (repostajes, mantenimientos…) se crean a nombre de quien los hace y no se borran.
+    // Vehículos: los ven todos los que entran (el chófer elige el que lleva hoy); solo oficina los da de alta,
+    // los cambia o los desactiva. Qué vehículo lleva cada chófer hoy se guarda en config/vehiculosHoy.
+    // Los registros (repostajes, mantenimientos…) los crea cualquiera a su nombre y no se borran.
     // Lo único que se cambia después es la salida del taller (campo «salida» de una visita al taller),
-    // que oficina registra y puede corregir.
+    // que chóferes y oficina registran y pueden corregir.
     match /vehiculos/{v} {
-      allow read, write: if conSesion() && esOficina();
+      allow read: if conSesion();
+      allow write: if conSesion() && esOficina();
       match /registros/{id} {
-        allow read: if conSesion() && esOficina();
-        allow create: if conSesion() && esOficina() && request.resource.data.uid == request.auth.uid;
-        allow update: if conSesion() && esOficina() && resource.data.tipo == 'taller'
+        allow read: if conSesion();
+        allow create: if conSesion() && request.resource.data.uid == request.auth.uid;
+        allow update: if conSesion() && resource.data.tipo == 'taller'
           && request.resource.data.diff(resource.data).affectedKeys().hasOnly(['salida']);
       }
     }
 
-    // Almacén (MAQUETA): pedidos de entrada. Solo usuarios «dev» de oficina. Un pedido terminado
-    // (recepción validada) ya no se cambia ni se borra.
+    // Almacén: pedidos de entrada. Los ven y reciben (checklist y validar) chóferes y oficina; solo oficina
+    // los crea y los borra. Un pedido terminado (recepción validada) ya no se cambia ni se borra.
     match /almacen_pedidos/{id} {
-      allow read, create: if esOficina() && esDev();
-      allow update, delete: if esOficina() && esDev() && resource.data.estado != 'terminado';
+      allow read: if conSesion();
+      allow create: if esOficina();
+      allow update: if conSesion() && resource.data.estado != 'terminado';
+      allow delete: if esOficina() && resource.data.estado != 'terminado';
     }
-    // Almacén (MAQUETA): salidas del almacén (nº del día, fotos y trazabilidad por artículo).
-    // Solo usuarios «dev» de oficina. Una salida guardada se puede corregir, pero no borrar.
+    // Almacén: salidas del almacén (nº del día, fotos y trazabilidad por artículo). Chóferes y oficina.
+    // Una salida guardada se puede corregir, pero no borrar.
     match /almacen_salidas/{id} {
-      allow read, create, update: if esOficina() && esDev();
-      allow delete: if esOficina() && esDev() && resource.data.estado != 'guardada';
+      allow read, create, update: if conSesion();
+      allow delete: if conSesion() && resource.data.estado != 'guardada';
     }
 
     // Historial de cargas automáticas: lo ve oficina en la pestaña «Cargar».
