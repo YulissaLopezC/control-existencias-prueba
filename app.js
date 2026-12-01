@@ -67,7 +67,7 @@ let veh = null, vehCargando = null;
 function conVehiculos(fn) {
   if (!yo) return;
   if (veh) { fn(veh); return; }
-  if (!vehCargando) vehCargando = import('./vehiculos.js?v=12').then(m => { m.initVehiculos({ firma, toast: t => toast(t), hoy, esOficina: () => esOficina() }); veh = m; return m; })
+  if (!vehCargando) vehCargando = import('./vehiculos.js?v=13').then(m => { m.initVehiculos({ firma, toast: t => toast(t), hoy, esOficina: () => esOficina() }); veh = m; return m; })
     .catch(e => { console.error('vehiculos.js', e); vehCargando = null; toast('No se pudo abrir Vehículos'); });
   vehCargando.then(m => m && fn(m));
 }
