@@ -75,6 +75,22 @@ const verAlmacen = () => esOficina() && esDev();
 // Confirmar entrega al cliente (ticket 58 mm o A4 con firma): EN PRUEBAS, solo usuarios «dev».
 // entrega.js solo se descarga cuando un usuario dev toca el botón.
 let entCargando = null;
+// Entregas confirmadas del día (dias/fecha/entregas/nº de cliente). Solo se leen si el usuario es dev.
+// Una entrega «deshecha» por oficina se guarda con estado 'deshecha' (queda el historial) y cuenta como pendiente.
+let entregas = {}, unsubEnt = null, entFecha = null;
+function suscribirEntregas() {
+  const quiere = esDev() && fecha ? fecha : null;
+  if (quiere === entFecha) return;
+  if (unsubEnt) { unsubEnt(); unsubEnt = null; }
+  entregas = {}; entFecha = quiere;
+  if (!quiere) return;
+  unsubEnt = onSnapshot(collection(db, 'dias', quiere, 'entregas'), snap => {
+    if (entFecha !== quiere) return;
+    const m = {}; snap.forEach(x => m[x.id] = x.data()); entregas = m; refreshAll();
+  }, e => console.warn('entregas', e)); // sin reglas publicadas solo falla esto; el resto de la app sigue igual
+}
+const entregaHecha = n => { const e = entregas[String(n)]; return e && e.estado !== 'deshecha' ? e : null; };
+const horaHM = () => new Date().toLocaleTimeString('es-ES', { hour: '2-digit', minute: '2-digit' });
 function datosEntrega(n) {
   const c = clientesDia().find(x => x.n === String(n)); if (!c || !dia) return null;
   const lineas = [];
@@ -90,8 +106,32 @@ function datosEntrega(n) {
 function abrirEntregaCli(n) {
   if (!esDev()) return;
   const datos = datosEntrega(n); if (!datos) { toast('No se encontró el cliente en el día'); return; }
-  if (!entCargando) entCargando = import('./entrega.js?v=2');
-  entCargando.then(m => m.abrirEntrega(datos))
+  const n0 = String(n), dia0 = fecha, ref = doc(db, 'dias', dia0, 'entregas', n0);
+  const opciones = {
+    puede: esOficina() || chofCli(n0) === yo.uid, // un chófer solo confirma sus clientes; oficina, todos
+    oficina: esOficina(), guardada: entregaHecha(n0), lineasAhora: datos.lineas, choferAhora: datos.chofer,
+    async guardar(reg, correccion) {
+      const f = firma(), prev = entregas[n0], paso = { accion: correccion ? 'corregida' : 'confirmada', nombre: f.nombre, uid: f.uid, ts: f.ts, hora: horaHM() };
+      const nuevo = correccion && prev
+        ? { ...prev, firma: reg.firma, obs: reg.obs, fmt: reg.fmt, lineas: reg.lineas, chofer: reg.chofer, historial: [...(prev.historial || []), paso] }
+        : { estado: 'entregada', n: n0, cliente: datos.cliente, pedidos: datos.pedidos, firma: reg.firma, obs: reg.obs, fmt: reg.fmt, hora: reg.hora,
+          lineas: reg.lineas, chofer: reg.chofer, choferUid: chofCli(n0) || null, nombre: f.nombre, uid: f.uid, ts: f.ts,
+          historial: prev && prev.estado === 'deshecha' ? (prev.historial || []) : [] };
+      await setDoc(ref, nuevo);
+      if (entFecha === dia0) { entregas[n0] = nuevo; refreshAll(); }
+      toast(correccion ? '✓ Corrección guardada' : '✓ Entrega confirmada');
+      return nuevo;
+    },
+    async deshacer() {
+      const f = firma(), prev = entregas[n0]; if (!prev) return;
+      const nuevo = { ...prev, estado: 'deshecha', firma: '', uid: f.uid, historial: [...(prev.historial || []), { accion: 'deshecha', nombre: f.nombre, uid: f.uid, ts: f.ts, hora: horaHM() }] };
+      await setDoc(ref, nuevo);
+      if (entFecha === dia0) { entregas[n0] = nuevo; refreshAll(); }
+      toast('Entrega deshecha: el cliente vuelve a pendiente');
+    },
+  };
+  if (!entCargando) entCargando = import('./entrega.js?v=3');
+  entCargando.then(m => m.abrirEntrega(datos, opciones))
     .catch(e => { console.error('entrega.js', e); entCargando = null; toast('No se pudo abrir la confirmación de entrega'); });
 }
 let alm = null, almCargando = null;
@@ -510,7 +550,10 @@ function renderClientes() {
       <div class="meta">${chipPrio}${cliExtra(c)}<span class="chip-st">${lineasDe(c)} productos</span>${alms.map(g => `<span class="chip-st" title="Almacén ${esc(g)}">${esc(g)}${chofAlm(g) ? ' · ' + esc(nombreDe(chofAlm(g)).split(' ')[0]) : ''}</span>`).join('')}</div>${menu}
       <button type="button" class="ver-prods" data-ver-prods="${esc(c.n)}" aria-expanded="${abierto}">${abierto ? '▴ Ocultar productos' : '▾ Ver productos'}</button>
       ${abierto ? productosClienteHTML(c) : ''}
-      ${esDev() ? `<button type="button" class="btn ghost sm ent-b" data-entrega="${esc(c.n)}">🧾 Confirmar entrega <small>(dev)</small></button>` : ''}
+      ${esDev() ? (entregaHecha(c.n)
+        ? `<div class="ent-sello-c"><img src="${esc(entregaHecha(c.n).firma)}" alt="Firma"><span>✓ Entregado ${esc(entregaHecha(c.n).hora)} · ${esc(entregaHecha(c.n).nombre)}${(entregaHecha(c.n).historial || []).some(x => x.accion === 'corregida') ? ' · corregida' : ''}</span></div>
+           <button type="button" class="btn ghost sm ent-b" data-entrega="${esc(c.n)}">Ver entrega firmada <small>(dev)</small></button>`
+        : `<button type="button" class="btn ghost sm ent-b" data-entrega="${esc(c.n)}">🧾 Confirmar entrega <small>(dev)</small></button>`) : ''}
       <div class="clie-f">${chipChof(ch)}<span class="acc">${acc}</span></div>
     </article>`;
   }).join('');
@@ -971,7 +1014,23 @@ function htmlDevoluciones(dev) {
     + dev.map(d => `<li>${esc(d.d)} · <b>${fmtQ(Math.abs(d.q))}</b> · ${esc(d.g)} · ${esc(d.c)}${(d.a || []).length ? ' — ' + d.a.map(x => `${esc(x.nombre || '')} (pedido ${esc(x.p)})`).join(', ') : ''}</li>`).join('')
     + '</ul></div>';
 }
+// Resumen → «Entregas del día» (solo dev, mientras está en pruebas).
+function renderEntregasRes() {
+  const card = $('#res-ent-card'); if (!card) return;
+  card.hidden = !esDev() || !dia; if (card.hidden) return;
+  const cls = clientesDia(), hechas = cls.filter(c => entregaHecha(c.n));
+  $('#n-ent').textContent = `${hechas.length} de ${cls.length}`;
+  const pct = cls.length ? Math.round(hechas.length / cls.length * 100) : 0;
+  const filas = [...cls].sort((a, b) => (entregaHecha(a.n) ? 1 : 0) - (entregaHecha(b.n) ? 1 : 0)).map(c => {
+    const e = entregaHecha(c.n), ch = chofCli(c.n);
+    return `<button type="button" class="ent-fila" data-entrega="${esc(c.n)}"><b>${esc(c.nombre)}</b><span class="${e ? 'ok' : 'pend'}">${e ? '✓ ' + esc(e.hora) : 'Pendiente'}</span>`
+      + `<small>Cód. ${esc(c.n)} · ${ch && !esUrgente(ch) ? esc(nombreDe(ch)) : 'sin chófer'}${e ? ' · firmó, ' + esc(e.fmt || '') + (e.obs ? ' · con observaciones' : '') : ''}</small></button>`;
+  }).join('');
+  $('#res-ent').innerHTML = `<p style="margin:0"><b>${hechas.length} de ${cls.length} firmadas</b></p><div class="ent-meter"><i style="width:${pct}%"></i></div>${filas || '<p class="hint">No hay clientes este día.</p>'}`;
+}
+$('#res-ent') && $('#res-ent').addEventListener('click', e => { const b = e.target.closest('[data-entrega]'); if (b) abrirEntregaCli(b.dataset.entrega); });
 function renderResumen() {
+  renderEntregasRes();
   if (!dia) { $('#res-devol').innerHTML = ''; ['#res-chof', '#res-arts', '#res-prov', '#res-cli', '#res-ek', '#n-chof', '#n-arts', '#n-prov', '#n-cli', '#n-ek'].forEach(s => $(s).innerHTML = ''); $('#sumgrid').innerHTML = ''; $('#msg').textContent = ''; return; }
   const P = dia.productos, D = datosResumen();
   const lineas = P.reduce((s, p) => s + p.a.length, 0), sep = P.reduce((s, p) => s + p.a.filter(a => lineaLista(p, a)).length, 0);
@@ -1478,6 +1537,7 @@ $('#pedidos').addEventListener('click', async e => {
 
 /* ================= refresco general ================= */
 function refreshAll() {
+  suscribirEntregas();
   refreshRecogida(); refreshReparto(); renderStats();
   const v = vista();
   if (v === 'resumen') renderResumen(); if (v === 'clientes') renderClientes(); if (v === 'traspasos') renderTraspasos(); if (v === 'oficina') renderOficina();
