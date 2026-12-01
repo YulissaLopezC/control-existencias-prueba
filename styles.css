@@ -666,3 +666,7 @@ body.veh-hoja-abierta{overflow:hidden}
 #veh-print .vp-sal th:first-child{width:62px}
 #veh-print .vp-firmas{display:grid;grid-template-columns:1fr 1fr;gap:30px;margin-top:40px}
 #veh-print .vp-firmas span{border-top:1px solid #000;padding-top:4px;font-size:9pt;color:#555}
+
+/* Confirmar entrega (dev): botón en la tarjeta del cliente; el resto de estilos vive en entrega.js */
+.clie .ent-b{width:100%;margin-top:8px}
+.clie .ent-b small{font-weight:400;opacity:.7}
