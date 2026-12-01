@@ -17,6 +17,11 @@ service cloud.firestore {
         && get(/databases/$(database)/documents/usuarios/$(request.auth.uid)).data.rol == 'oficina');
     }
 
+    // Usuario de desarrollo (marca «dev» en su ficha): ve antes que nadie las funciones en pruebas.
+    function esDev() {
+      return conSesion() && get(/databases/$(database)/documents/usuarios/$(request.auth.uid)).data.get('dev', false) == true;
+    }
+
     // Lista de personas para la pantalla «¿Quién eres?». Solo se crean con la tarea «Crear usuarios».
     match /usuarios/{uid} {
       allow read: if true;
@@ -37,6 +42,12 @@ service cloud.firestore {
     match /config/{doc} {
       allow read: if true;
       allow write: if conSesion();
+    }
+
+    // ¿El cliente n lo lleva ese día el usuario que escribe? (2 Clientes → «Lo llevo yo» o asignado por oficina)
+    function esSuCliente(fecha, n) {
+      let asig = /databases/$(database)/documents/dias/$(fecha)/asignaciones/$(n);
+      return exists(asig) && get(asig).data.get('chofer', null) == request.auth.uid;
     }
 
     match /dias/{fecha} {
@@ -82,6 +93,27 @@ service cloud.firestore {
           || (conSesion() && esSuAlmacen(fecha, g) && request.resource.data.uid == request.auth.uid);
       }
 
+      // Entregas confirmadas al cliente (EN PRUEBAS, solo usuarios «dev»), una por nº de cliente.
+      // Las ven quienes entran. Confirma (crea) el chófer que lleva ese cliente o la oficina, a su nombre,
+      // con la firma del cliente (obligatoria). Solo oficina corrige o deshace (deshacer = estado 'deshecha',
+      // no se borra). Tras deshacerla, el chófer del cliente puede volver a confirmarla.
+      match /entregas/{n} {
+        allow read: if conSesion();
+        allow create: if esDev()
+          && exists(/databases/$(database)/documents/dias/$(fecha))
+          && request.resource.data.uid == request.auth.uid
+          && request.resource.data.firma is string && request.resource.data.firma.size() > 0 && request.resource.data.firma.size() < 400000
+          && (esOficina() || esSuCliente(fecha, n));
+        allow update: if esDev()
+          && exists(/databases/$(database)/documents/dias/$(fecha))
+          && (esOficina()
+            || (resource.data.estado == 'deshecha' && request.resource.data.estado == 'entregada'
+              && request.resource.data.uid == request.auth.uid
+              && request.resource.data.firma is string && request.resource.data.firma.size() > 0 && request.resource.data.firma.size() < 400000
+              && esSuCliente(fecha, n)));
+        allow delete: if false;
+      }
+
       // Marcas del día: recogida, reparto, clientes asignados, traspasos y almacenes por chófer.
       // Hay que haber entrado con PIN, y solo dentro de un día que exista.
       match /{paso}/{id} {
@@ -109,10 +141,6 @@ service cloud.firestore {
       }
     }
 
-    // Usuario de desarrollo (marca «dev» en su ficha): ve antes que nadie las funciones en pruebas.
-    function esDev() {
-      return conSesion() && get(/databases/$(database)/documents/usuarios/$(request.auth.uid)).data.get('dev', false) == true;
-    }
     // Almacén (MAQUETA): pedidos de entrada. Solo usuarios «dev» de oficina. Un pedido terminado
     // (recepción validada) ya no se cambia ni se borra.
     match /almacen_pedidos/{id} {

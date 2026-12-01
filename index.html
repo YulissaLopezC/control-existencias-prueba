@@ -6,7 +6,7 @@
 <title>Control de Existencias Viña</title>
 <link rel="preconnect" href="https://fonts.googleapis.com">
 <link rel="stylesheet" href="https://fonts.googleapis.com/css2?family=Barlow:wght@400;500;600;700&family=Barlow+Condensed:wght@600;700&family=IBM+Plex+Mono:wght@500&display=swap">
-<link rel="stylesheet" href="styles.css?v=66">
+<link rel="stylesheet" href="styles.css?v=67">
 </head>
 <body>
 <div class="demo-banner" id="demo-banner" hidden>
@@ -129,6 +129,10 @@
       <div class="check" id="sumgrid"></div>
       <p class="hint" id="sumwho"></p>
       <div id="res-devol"></div>
+    </div>
+    <div class="card plegable" data-sec="ent" id="res-ent-card" hidden>
+      <button type="button" class="pleg-h" aria-expanded="false"><span class="lbl">Entregas del día <small>(dev)</small></span><span class="pleg-n" id="n-ent"></span><span class="car">▾</span></button>
+      <div class="pleg-b" id="res-ent"></div>
     </div>
     <div class="card plegable" data-sec="chof">
       <button type="button" class="pleg-h" aria-expanded="false"><span class="lbl">Avance por chófer</span><span class="pleg-n" id="n-chof"></span><span class="car">▾</span></button>
@@ -262,6 +266,6 @@
 </div>
 <div class="toast" id="toast" hidden></div>
 
-<script type="module" src="app.js?v=76"></script>
+<script type="module" src="app.js?v=77"></script>
 </body>
 </html>

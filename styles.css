@@ -670,3 +670,11 @@ body.veh-hoja-abierta{overflow:hidden}
 /* Confirmar entrega (dev): botón en la tarjeta del cliente; el resto de estilos vive en entrega.js */
 .clie .ent-b{width:100%;margin-top:8px}
 .clie .ent-b small{font-weight:400;opacity:.7}
+.clie .ent-sello-c{display:flex;gap:10px;align-items:center;background:var(--ok-bg);color:var(--ok);border-radius:10px;padding:6px 10px;font-weight:700;font-size:.9rem}
+.clie .ent-sello-c img{height:34px;max-width:90px;object-fit:contain;background:#fff;border-radius:4px;padding:2px}
+#res-ent .ent-meter{height:10px;border-radius:99px;background:var(--surface-2);overflow:hidden;margin:8px 0}
+#res-ent .ent-meter i{display:block;height:100%;background:var(--ok)}
+#res-ent .ent-fila{display:grid;grid-template-columns:minmax(0,1fr) auto;gap:2px 8px;width:100%;padding:10px 2px;border:0;border-top:1px solid var(--line);background:none;color:var(--fg);font:inherit;text-align:left;cursor:pointer}
+#res-ent .ent-fila .ok{color:var(--ok);font-weight:700;white-space:nowrap}
+#res-ent .ent-fila .pend{color:var(--warn);font-weight:700;white-space:nowrap}
+#res-ent .ent-fila small{grid-column:1/-1;color:var(--muted)}
