@@ -241,7 +241,7 @@ $('#login').addEventListener('submit', async e => {
   btn.disabled = false;
 });
 onAuthStateChanged(auth, u => { authUser = u; resolverYo(); });
-let yoUid = null;
+let yoUid = null, yoClave = null;
 function resolverYo() {
   const u = authUser;
   const antes = yoUid;
@@ -255,6 +255,12 @@ function resolverYo() {
   if (antes !== yoUid && veh) veh.reiniciarVehiculos(); // Vehículos se vuelve a conectar con la sesión nueva
   if (antes !== yoUid && alm) alm.reiniciarAlmacen();
   if (antes !== yoUid) { suscribirRegistro(); suscribirPedidos(); if (!yo) { elegido = null; $('#pin-form').hidden = true; $('#quien').hidden = false; } route(); buildRecogida(); buildReparto(); refreshAll(); }
+  // Al abrir la app con la sesión ya iniciada, la sesión suele llegar antes que la lista de usuarios: durante
+  // un instante no se sabe el rol ni la marca «dev», y el menú quedaba sin Almacén hasta cambiar de pestaña.
+  // Cuando llega la ficha (mismo usuario, pero cambia rol o dev) se vuelve a pintar el menú y la vista.
+  const clave = yo ? `${yo.uid}|${yo.rol}|${!!yo.dev}` : null;
+  if (antes === yoUid && clave !== yoClave) route();
+  yoClave = clave;
 }
 document.addEventListener('click', e => { if (e.target.id === 'salir') signOut(auth); });
 function syncSeg() {
