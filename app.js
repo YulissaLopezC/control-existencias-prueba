@@ -72,14 +72,15 @@ function conVehiculos(fn) {
 }
 // Almacén (MAQUETA: Entradas y Salidas): solo usuarios «dev» de oficina; almacen.js solo se descarga para ellos.
 const verAlmacen = () => esOficina() && esDev();
-// Confirmar entrega al cliente (ticket 58 mm o A4 con firma): EN PRUEBAS, solo usuarios «dev».
+// Confirmar entrega al cliente (ticket 58 mm o A4 con firma): para todos los que entran.
+// Cada chófer solo confirma sus clientes; oficina, todos (y solo oficina corrige o deshace).
 // entrega.js solo se descarga cuando un usuario dev toca el botón.
 let entCargando = null;
-// Entregas confirmadas del día (dias/fecha/entregas/nº de cliente). Solo se leen si el usuario es dev.
+// Entregas confirmadas del día (dias/fecha/entregas/nº de cliente). Se leen con la sesión iniciada.
 // Una entrega «deshecha» por oficina se guarda con estado 'deshecha' (queda el historial) y cuenta como pendiente.
 let entregas = {}, unsubEnt = null, entFecha = null;
 function suscribirEntregas() {
-  const quiere = esDev() && fecha ? fecha : null;
+  const quiere = yo && fecha ? fecha : null;
   if (quiere === entFecha) return;
   if (unsubEnt) { unsubEnt(); unsubEnt = null; }
   entregas = {}; entFecha = quiere;
@@ -104,7 +105,7 @@ function datosEntrega(n) {
   return { empresa: 'Distribuciones Antonio Viña', cliente: c.nombre, n: c.n, pedidos: c.pedidos, fecha, chofer: ch && !esUrgente(ch) ? nombreDe(ch) : '', lineas };
 }
 function abrirEntregaCli(n) {
-  if (!esDev()) return;
+  if (!yo) return;
   const datos = datosEntrega(n); if (!datos) { toast('No se encontró el cliente en el día'); return; }
   const n0 = String(n), dia0 = fecha, ref = doc(db, 'dias', dia0, 'entregas', n0);
   const opciones = {
@@ -556,10 +557,10 @@ function renderClientes() {
       <div class="meta">${chipPrio}${cliExtra(c)}<span class="chip-st">${lineasDe(c)} productos</span>${alms.map(g => `<span class="chip-st" title="Almacén ${esc(g)}">${esc(g)}${chofAlm(g) ? ' · ' + esc(nombreDe(chofAlm(g)).split(' ')[0]) : ''}</span>`).join('')}</div>${menu}
       <button type="button" class="ver-prods" data-ver-prods="${esc(c.n)}" aria-expanded="${abierto}">${abierto ? '▴ Ocultar productos' : '▾ Ver productos'}</button>
       ${abierto ? productosClienteHTML(c) : ''}
-      ${esDev() ? (entregaHecha(c.n)
+      ${yo ? (entregaHecha(c.n)
         ? `<div class="ent-sello-c"><img src="${esc(entregaHecha(c.n).firma)}" alt="Firma"><span>✓ Entregado ${esc(entregaHecha(c.n).hora)} · ${esc(entregaHecha(c.n).nombre)}${(entregaHecha(c.n).historial || []).some(x => x.accion === 'corregida') ? ' · corregida' : ''}</span></div>
-           <button type="button" class="btn ghost sm ent-b" data-entrega="${esc(c.n)}">Ver entrega firmada <small>(dev)</small></button>`
-        : `<button type="button" class="btn ghost sm ent-b" data-entrega="${esc(c.n)}">🧾 Confirmar entrega <small>(dev)</small></button>`) : ''}
+           <button type="button" class="btn ghost sm ent-b" data-entrega="${esc(c.n)}">Ver entrega firmada</button>`
+        : `<button type="button" class="btn ghost sm ent-b" data-entrega="${esc(c.n)}">🧾 Confirmar entrega</button>`) : ''}
       <div class="clie-f">${chipChof(ch)}<span class="acc">${acc}</span></div>
     </article>`;
   }).join('');
@@ -1020,10 +1021,10 @@ function htmlDevoluciones(dev) {
     + dev.map(d => `<li>${esc(d.d)} · <b>${fmtQ(Math.abs(d.q))}</b> · ${esc(d.g)} · ${esc(d.c)}${(d.a || []).length ? ' — ' + d.a.map(x => `${esc(x.nombre || '')} (pedido ${esc(x.p)})`).join(', ') : ''}</li>`).join('')
     + '</ul></div>';
 }
-// Resumen → «Entregas del día» (solo dev, mientras está en pruebas).
+// Resumen → «Entregas del día».
 function renderEntregasRes() {
   const card = $('#res-ent-card'); if (!card) return;
-  card.hidden = !esDev() || !dia; if (card.hidden) return;
+  card.hidden = !yo || !dia; if (card.hidden) return;
   const cls = clientesDia(), hechas = cls.filter(c => entregaHecha(c.n));
   $('#n-ent').textContent = `${hechas.length} de ${cls.length}`;
   const pct = cls.length ? Math.round(hechas.length / cls.length * 100) : 0;
