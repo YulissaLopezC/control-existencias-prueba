@@ -61,17 +61,19 @@ function cargarAlbaran() {
   }).catch(e => { console.error('albaran.js', e); albCargando = false; });
 }
 const verAlbaran = g => esDev() || esOficina() || (esChofer() && chofAlm(g) === yo.uid);
-// Vehículos (MAQUETA, fase 1, solo oficina): vehiculos.js solo se descarga cuando oficina lo abre.
+// Vehículos: oficina ve todos; cada chófer elige el vehículo que lleva hoy y solo ve ese.
+// vehiculos.js solo se descarga cuando alguien lo abre.
 let veh = null, vehCargando = null;
 function conVehiculos(fn) {
-  if (!esOficina()) return;
+  if (!yo) return;
   if (veh) { fn(veh); return; }
-  if (!vehCargando) vehCargando = import('./vehiculos.js?v=11').then(m => { m.initVehiculos({ firma, toast: t => toast(t), hoy }); veh = m; return m; })
+  if (!vehCargando) vehCargando = import('./vehiculos.js?v=12').then(m => { m.initVehiculos({ firma, toast: t => toast(t), hoy, esOficina: () => esOficina() }); veh = m; return m; })
     .catch(e => { console.error('vehiculos.js', e); vehCargando = null; toast('No se pudo abrir Vehículos'); });
   vehCargando.then(m => m && fn(m));
 }
-// Almacén (MAQUETA: Entradas y Salidas): solo usuarios «dev» de oficina; almacen.js solo se descarga para ellos.
-const verAlmacen = () => esOficina() && esDev();
+// Almacén (Entradas y Salidas): oficina y chóferes. Crear y borrar pedidos de entrada, solo oficina.
+// almacen.js solo se descarga cuando alguien lo abre.
+const verAlmacen = () => !!yo;
 // Confirmar entrega al cliente (ticket 58 mm o A4 con firma): para todos los que entran.
 // Cada chófer solo confirma sus clientes; oficina, todos (y solo oficina corrige o deshace).
 // entrega.js solo se descarga cuando un usuario dev toca el botón.
@@ -139,7 +141,7 @@ let alm = null, almCargando = null;
 function conAlmacen(fn) {
   if (!verAlmacen()) return;
   if (alm) { fn(alm); return; }
-  if (!almCargando) almCargando = import('./almacen.js?v=3').then(m => { m.initAlmacen({ firma, toast: t => toast(t), hoy,
+  if (!almCargando) almCargando = import('./almacen.js?v=4').then(m => { m.initAlmacen({ firma, toast: t => toast(t), hoy, esOficina: () => esOficina(),
     fechas: () => dias.map(d => d.id), productosDe: f => f === fecha && dia ? dia.productos : ((dias.find(d => d.id === f) || {}).productos || []) }); alm = m; return m; })
     .catch(e => { console.error('almacen.js', e); almCargando = null; toast('No se pudo abrir Almacén'); });
   almCargando.then(m => m && fn(m));
@@ -154,8 +156,8 @@ function vista() {
   if (!yo) return 'login';
   let v = (location.hash || '#recogida').slice(1);
   if (v === 'cargar') v = 'oficina';
-  if ((v === 'oficina' || v === 'vehiculos') && !esOficina()) v = 'recogida'; // Vehículos: maqueta, solo oficina por ahora
-  if (v === 'almacen' && !verAlmacen()) v = 'recogida'; // Almacén: maqueta, solo usuarios «dev» de oficina
+  if (v === 'oficina' && !esOficina()) v = 'recogida';
+  if (v === 'almacen' && !verAlmacen()) v = 'recogida';
   if (v === 'envios' && !esChofer()) v = esOficina() ? 'oficina' : 'recogida'; // oficina envía desde Oficina → Pedidos a proveedores
   return VISTAS.includes(v) && v !== 'login' ? v : 'recogida';
 }
@@ -177,7 +179,7 @@ $('#tabs-der').addEventListener('click', () => $('#tabs').scrollBy({ left: $('#t
 function route() {
   const v = vista();
   VISTAS.forEach(n => { $('#v-' + n).hidden = n !== v; const t = $('#t-' + n); if (t) { if (n === v) t.setAttribute('aria-current', 'page'); else t.removeAttribute('aria-current'); } });
-  $('#tabs').hidden = !yo; $('#t-oficina').hidden = !esOficina(); $('#t-envios').hidden = !esChofer(); $('#t-vehiculos').hidden = !esOficina(); $('#t-almacen').hidden = !verAlmacen();
+  $('#tabs').hidden = !yo; $('#t-oficina').hidden = !esOficina(); $('#t-envios').hidden = !esChofer(); $('#t-vehiculos').hidden = !yo; $('#t-almacen').hidden = !verAlmacen();
   verTabActiva();
   $('#bar').hidden = !(v === 'recogida' || v === 'reparto');
   if (v === 'resumen') renderResumen();

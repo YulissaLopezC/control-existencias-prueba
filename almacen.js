@@ -1,4 +1,4 @@
-// Almacén (MAQUETA: solo usuarios «dev» de oficina).
+// Almacén: oficina y chóferes. Crear y borrar pedidos de entrada, solo oficina (ctx.esOficina()).
 // - Menú: Entradas y Salidas.
 // - Entradas: pedidos de compra INDEPENDIENTES de la lista diaria. Oficina los crea a mano
 //   («＋ Nuevo pedido»: proveedor, nº, fecha, artículos pegados o uno a uno, PDF/foto del pedido).
@@ -40,6 +40,7 @@ const msgError = e => e && SESION.test(e.code || '') ? 'Tu sesión ha caducado. 
   : e && e.message && !/Failed to fetch|NetworkError|Load failed/i.test(e.message) ? e.message : 'No se pudo enviar. Revisa la conexión.';
 const terminado = p => p && p.estado === 'terminado';
 
+const ofi = () => !!(ctx && ctx.esOficina && ctx.esOficina());
 export function initAlmacen(c) {
   ctx = c;
   document.addEventListener('click', clic);
@@ -74,7 +75,8 @@ const estadoChip = p => terminado(p) ? '<span class="alm-est te">Terminado</span
 function pintar() {
   if (!el || !el.isConnected) return;
   if (err) { el.innerHTML = '<div class="empty"><p>No se pudieron leer los pedidos de almacén. Revisa que estén publicadas las reglas de Firebase.</p></div>'; return; }
-  el.innerHTML = '<p class="veh-maq">Maqueta · solo la ven los usuarios de desarrollo</p>' +
+  if (pant === 'nuevo' && !ofi()) pant = 'ent';
+  el.innerHTML = '<p class="veh-maq">Maqueta · en pruebas</p>' +
     (pant === 'menu' ? pMenu() : pant === 'ent' ? pEnt() : pant === 'nuevo' ? pNuevo()
       : pant === 'sal' ? pSal() : pant === 'sart' ? pSalArt() : pant === 'sver' ? pSalVer()
       : peds[sel] ? pFicha(peds[sel]) : `${atras('ent', 'Entradas')}<div class="empty"><p>Cargando el pedido…</p></div>`);
@@ -109,8 +111,8 @@ function pEnt() {
       ${ab ? lista.map(p => `<button type="button" class="alm-ped" data-alm-ped="${esc(p.id)}"><span>📄 Pedido ${esc(p.num)} <small>· ${esc(fmtFecha(p.fecha))} · ${(p.arts || []).length} art.</small></span>${estadoChip(p)}<span class="car">›</span></button>`).join('') : ''}</div>`;
   }).join('');
   return `${atras('menu', 'Almacén')}<h2 class="veh-tit">Entradas</h2><p class="veh-sub">Pedidos pendientes de entrar · ${pendientes().length}</p>
-    <button type="button" class="btn alm-nuevo" data-alm-ir="nuevo">＋ Nuevo pedido</button>
-    ${grupos ? `<span class="veh-sec" style="margin-top:12px">Por proveedor</span>${grupos}` : '<div class="empty"><p>Todavía no hay pedidos de entrada. Créalos con «＋ Nuevo pedido».</p></div>'}`;
+    ${ofi() ? '<button type="button" class="btn alm-nuevo" data-alm-ir="nuevo">＋ Nuevo pedido</button>' : ''}
+    ${grupos ? `<span class="veh-sec" style="margin-top:12px">Por proveedor</span>${grupos}` : `<div class="empty"><p>Todavía no hay pedidos de entrada.${ofi() ? ' Créalos con «＋ Nuevo pedido».' : ' Los crea oficina.'}</p></div>`}`;
 }
 
 function pNuevo() {
@@ -175,7 +177,7 @@ function pFicha(p) {
     ${t ? `<div class="card alm-ok"><b>✓ Terminado</b><span>Validado por ${esc(p.validado && p.validado.nombre || '')} · ${esc(cuando(p.validado && p.validado.ts))}</span></div>
       <button type="button" class="btn veh-verde alm-ancho" data-alm-informe>📄 Ver informe de entrada</button>`
       : `<button type="button" class="btn veh-verde alm-ancho" data-alm-validar>✓ Validar como realizado</button>
-         <button type="button" class="alm-borrar" data-alm-borrar>${borrar ? '¿Seguro? Toca otra vez para eliminar el pedido' : 'Eliminar pedido'}</button>`}`;
+         ${ofi() ? `<button type="button" class="alm-borrar" data-alm-borrar>${borrar ? '¿Seguro? Toca otra vez para eliminar el pedido' : 'Eliminar pedido'}</button>` : ''}`}`;
 }
 function cargarMiniaturas() {
   document.querySelectorAll('.alm-fotos [data-mini]').forEach(b => {
@@ -335,7 +337,7 @@ function clic(e) {
   if ('almValidar' in d) { validar(p); return; }
   if ('almInforme' in d) { abrirInforme(p); return; }
   if ('almVerpdf' in d) { verPdf(p); return; }
-  if ('almBorrar' in d && !terminado(p)) {
+  if ('almBorrar' in d && !terminado(p) && ofi()) {
     if (!borrar) { borrar = true; pintar(); return; }
     deleteDoc(doc(db, 'almacen_pedidos', p.id)).then(() => { ctx.toast(`Pedido ${p.num} eliminado`); pant = 'ent'; borrar = false; pintar(); }).catch(er => { console.error(er); fichaErr = msgError(er); pintar(); });
   }
