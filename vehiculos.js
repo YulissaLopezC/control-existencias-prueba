@@ -1,7 +1,10 @@
 // Vehículos (MAQUETA, fase 1: solo oficina).
 // - Pestaña «Vehículos»: buscar y elegir vehículo → Repostaje (foto del ticket + km + nota),
 //   Mantenimiento (km, documentación, foto de limpieza, incidencias con fotos) y Taller (recepción
-//   en 2 pasos + hoja para imprimir o guardar en PDF) → historial compacto → ficha de cada registro.
+//   en 2 pasos con firma con el dedo; luego «Registrar salida» con factura opcional y firma de quien
+//   recoge; una hoja para imprimir o guardar en PDF) → historial compacto → ficha de cada registro.
+//   Mientras no tiene salida, la visita al taller queda «En taller». La salida se guarda dentro del
+//   mismo registro (campo «salida») y oficina la puede corregir.
 // - Oficina → «Vehículos»: carga masiva pegando la lista y alta manual; los que no se usan se
 //   desactivan (no se borran) para conservar su historial.
 // Datos: vehiculos/{MATRICULA} y vehiculos/{MATRICULA}/registros/{id}.
@@ -24,8 +27,12 @@ const manVacio = () => ({ km: '', doc: '', lim: null, inc: '', fotos: [], desc: 
 let man = manVacio();
 const COMBUSTIBLES = ['Diésel', 'Gasolina', 'Híbrido', 'Eléctrico', 'GLP'];
 const horaAhora = () => new Date().toLocaleTimeString('es-ES', { hour: '2-digit', minute: '2-digit', timeZone: ZONA });
-const talVacio = () => ({ paso: 1, taller: '', tel: '', km: '', comb: '', fv: '', hora: '', motivo: '', det: '', docu: '', num: '', alb: null, pers: '', fir: null, error: '', enviando: false });
+// fdedo: firma con el dedo de quien entrega el vehículo (imagen PNG en texto, se guarda en el registro).
+const talVacio = () => ({ paso: 1, taller: '', tel: '', km: '', comb: '', fv: '', hora: '', motivo: '', det: '', docu: '', pers: '', fdedo: null, error: '', enviando: false });
 let tal = talVacio();
+// Salida del taller (o su corrección): reg = id del registro de la visita.
+const salVacio = () => ({ reg: null, corrige: false, fecha: '', hora: '', km: '', trabajo: '', num: '', importe: '', fac: null, recoge: '', fdedo: null, error: '', enviando: false });
+let sal = salVacio();
 let ficha = null;               // id del registro abierto en la ficha
 let pegado = null;              // vista previa de la carga masiva
 let editando = null;            // matrícula que se está editando en Oficina
@@ -62,7 +69,7 @@ export function reiniciarVehiculos() {
   if (unsubR) { unsubR(); unsubR = null; }
   vehs = {}; regs = []; regDe = null; errV = false;
   pant = 'lista'; sel = null; q = ''; ficha = null; pegado = null; editando = null;
-  limpiarRep(); limpiarMan(); limpiarTal(); cerrarHoja();
+  limpiarRep(); limpiarMan(); limpiarTal(); limpiarSal(); cerrarHoja();
 }
 function suscribirRegistros(id) {
   if (regDe === id) return;
@@ -84,8 +91,10 @@ function pintar() {
   if (errV) { el.innerHTML = '<div class="empty"><p>No se pudo leer la lista de vehículos. Revisa que estén publicadas las reglas de Firebase.</p></div>'; return; }
   const v = sel && vehs[sel];
   if (pant !== 'lista' && !v) pant = 'lista';
-  el.innerHTML = `<p class="veh-maq">Maqueta · solo la ve oficina</p>` + (pant === 'lista' ? pLista() : pant === 'veh' ? pVeh(v) : pant === 'rep' ? pRep(v) : pant === 'man' ? pMan(v) : pant === 'tal' ? pTal(v) : pant === 'ficha' ? pFicha(v) : pHist(v));
+  el.innerHTML = `<p class="veh-maq">Maqueta · solo la ve oficina</p>` + (pant === 'lista' ? pLista() : pant === 'veh' ? pVeh(v) : pant === 'rep' ? pRep(v) : pant === 'man' ? pMan(v) : pant === 'tal' ? pTal(v) : pant === 'sal' ? pSal(v) : pant === 'ficha' ? pFicha(v) : pHist(v));
   if (pant === 'ficha') cargarMiniaturas();
+  if (pant === 'tal' && tal.paso === 2) montarFirma(tal);
+  if (pant === 'sal') montarFirma(sal);
   if (pant === 'lista') pintarLista();
 }
 const atras = (a, t) => `<button type="button" class="veh-atras" data-veh-ir="${a}">‹ ${esc(t)}</button>`;
@@ -107,14 +116,15 @@ function pintarLista() {
     : `<div class="empty"><p>No hay ningún vehículo con «${esc(q)}».</p></div>`;
 }
 function pVeh(v) {
-  const n = regs.length;
+  const n = regs.length, abierta = enTaller();
   return `${atras('lista', 'Vehículos')}${cab(v)}
+    ${abierta ? `<button type="button" class="veh-entaller" data-veh-ficha="${esc(abierta.id)}">🔧 En taller desde el ${esc(fmtFecha(abierta.fechaVisita || abierta.fecha))} · ${diasTxt(abierta)}<small>${esc(abierta.taller || '')} · ${esc(abierta.motivo || '')} · toca para registrar la salida</small></button>` : ''}
     <div class="veh-acc">
       <button type="button" class="veh-big rep" data-veh-ir="rep"><span class="veh-ico">⛽</span>Repostaje</button>
       <button type="button" class="veh-big tal" data-veh-ir="tal"><span class="veh-ico">🔧</span>Taller</button>
       <button type="button" class="veh-big man" data-veh-ir="man"><span class="veh-ico">⚙️</span>Mantenimiento</button>
     </div>
-    <button type="button" class="veh-atras" data-veh-ir="hist">🕘 Ver historial${n ? ` (${n} registro${n === 1 ? '' : 's'})` : ''}</button>`;
+    <button type="button" class="veh-hist-b" data-veh-ir="hist"><span class="veh-ico">🕘</span><span><b>Ver historial</b><small>${n ? `${n} registro${n === 1 ? '' : 's'} · último: ${esc(titulo(regs[0]))} · ${esc(cuando(regs[0].ts))}` : 'Todavía no hay registros'}</small></span><span class="car">›</span></button>`;
 }
 function pRep(v) {
   const ult = ultimoKm();
@@ -131,7 +141,15 @@ function pRep(v) {
       <button type="button" class="btn" data-veh-guardar ${rep.enviando ? 'disabled' : ''}>${rep.enviando ? 'Guardando…' : 'Guardar repostaje'}</button>
     </div>`;
 }
-const ultimoKm = () => regs.find(r => r.km);
+// Último kilometraje conocido (también el de la salida del taller, que suele ser el más alto).
+const ultimoKm = () => {
+  let u = null;
+  regs.forEach(r => [r.km && { km: r.km, ts: r.ts }, r.salida && r.salida.km && { km: r.salida.km, ts: r.salida.ts }].forEach(x => { if (x && (!u || String(x.ts) > String(u.ts))) u = x; }));
+  return u;
+};
+// Visita al taller sin salida registrada (la más reciente).
+const enTaller = () => regs.find(r => r.tipo === 'taller' && !r.salida);
+const diasTxt = r => { const a = new Date(String(r.fechaVisita || r.fecha) + 'T12:00'), b = new Date(ctx.hoy() + 'T12:00'), n = Math.max(0, Math.round((b - a) / 864e5)); return n === 0 ? 'hoy' : n === 1 ? '1 día' : `${n} días`; };
 const hintKm = () => { const u = ultimoKm(); return u ? `<p class="hint" style="margin:0">Último registrado: ${fmtKm(u.km)} km (${esc(cuando(u.ts))}).</p>` : ''; };
 const req = t => `<span class="veh-req">${t}</span>`;
 // Botones de elegir (OK/Falta, No/Sí): el elegido se rellena (verde si es bueno, rojo si es malo) y lleva ✓;
@@ -174,16 +192,17 @@ const titulo = r => r.tipo === 'taller' ? `Taller · ${r.motivo || '—'}` : `${
 const aviso = r => r.tipo === 'mantenimiento' ? (r.doc !== 'OK' || r.incidencias ? 'mal' : 'ok') : r.tipo === 'taller' ? (r.docu === 'No' ? 'mal' : 'ok') : '';
 const chipsDe = r => r.tipo === 'mantenimiento'
   ? [chip('Documentación ' + (r.doc || '—'), r.doc !== 'OK'), r.incidencias ? chip((n => n ? `${n} incidencia${n === 1 ? '' : 's'}` : 'Con incidencias')((r.fotos || []).filter(f => f.rol === 'incidencia').length), true) : chip('Sin incidencias', false)]
-  : r.tipo === 'taller' ? [r.taller ? chip(r.taller, false, true) : '', chip('Documentación ' + (r.docu === 'No' ? 'no' : 'sí'), r.docu === 'No')] : [];
-const ROL = { limpieza: 'Limpieza', incidencia: 'Incidencia', albaran: 'Albarán / factura', firma: 'Firma de entrega' };
-const fotosCon = (r, v) => { let n = 0; return (r.fotos || []).map(f => { const base = f.rol ? ROL[f.rol] || f.rol : 'Ticket'; const txt = f.rol === 'incidencia' ? `${base} ${++n}` : base; return { ...f, txt, tit: `${txt} · ${v.matricula}` }; }); };
+  : r.tipo === 'taller' ? [r.taller ? chip(r.taller, false, true) : '', chip('Documentación ' + (r.docu === 'No' ? 'no' : 'sí'), r.docu === 'No'),
+    r.salida ? chip(`✓ Salió el ${fmtFecha(r.salida.fecha)}${r.salida.importe ? ' · ' + r.salida.importe + ' €' : ''}`, false) : `<span class="veh-chip tal">🔧 En taller · ${diasTxt(r)}</span>`] : [];
+const ROL = { limpieza: 'Limpieza', incidencia: 'Incidencia', albaran: 'Albarán / factura', firma: 'Firma de entrega', factura: 'Factura de salida' };
+const fotosCon = (r, v) => { let n = 0; return [...(r.fotos || []), ...((r.salida && r.salida.fotos) || [])].map(f => { const base = f.rol ? ROL[f.rol] || f.rol : 'Ticket'; const txt = f.rol === 'incidencia' ? `${base} ${++n}` : base; return { ...f, txt, tit: `${txt} · ${v.matricula}` }; }); };
 
 function pHist(v) {
   const filas = regs.map(r => {
-    const [ic, cl] = TIPO[r.tipo] || TIPO.repostaje, nf = (r.fotos || []).length, av = aviso(r);
+    const [ic, cl] = TIPO[r.tipo] || TIPO.repostaje, nf = fotosCon(r, v).length, av = aviso(r);
     return `<li><button type="button" class="veh-hfila" data-veh-ficha="${esc(r.id)}"><span class="veh-ico ${cl}">${ic}</span>
       <span class="veh-hfila-t"><b>${esc(titulo(r))}${av ? `<i class="veh-punto ${av}" title="${av === 'mal' ? 'Hay algo que revisar' : 'Todo bien'}"></i>` : ''}</b>
-      <small>${esc(cuando(r.ts))} · ${esc(r.nombre || '')} · ${nf ? `${nf} foto${nf === 1 ? '' : 's'}` : 'sin fotos'}</small></span><span class="car">›</span></button></li>`;
+      <small>${esc(cuando(r.ts))} · ${esc(r.nombre || '')} · ${nf ? `${nf} foto${nf === 1 ? '' : 's'}` : 'sin fotos'}</small>${r.tipo === 'taller' ? `<span class="veh-chips">${r.salida ? `<span class="veh-chip ok">✓ Salió el ${esc(fmtFecha(r.salida.fecha))}</span>` : `<span class="veh-chip tal">🔧 En taller · ${diasTxt(r)}</span>`}</span>` : ''}</span><span class="car">›</span></button></li>`;
   }).join('');
   return `${atras('veh', v.modelo)}<h2 class="veh-tit">Historial</h2><p class="veh-sub">${esc(v.modelo)} · ${esc(v.matricula)}${regs.length ? ` · ${regs.length} registro${regs.length === 1 ? '' : 's'}` : ''}</p>
     ${filas ? `<ul class="card veh-hlista">${filas}</ul>` : '<div class="empty"><p>Todavía no hay registros de este vehículo.</p></div>'}`;
@@ -194,8 +213,11 @@ function datosDe(r) {
   const fh = `${r.fechaVisita ? fmtFecha(r.fechaVisita) : fmtFecha(r.fecha)}${r.hora ? ' · ' + r.hora : ''}`;
   if (r.tipo === 'taller') return {
     secs: [['Datos de entrada', [['Taller', r.taller], ['Teléfono', r.tel], ['Kilometraje', kmTxt(r)], ['Combustible', r.comb], ['Fecha y hora', fh], ['Motivo', r.motivo]]],
-      ['Documentación y entrega', [['Lleva documentación', r.docu], ['Nº albarán / factura', r.num], ['Entrega el vehículo', r.pers], ['Registrado por', r.nombre]]]],
-    txt: r.det ? ['Detalle de la visita', r.det] : null };
+      ['Documentación y entrega', [['Lleva documentación', r.docu], ...(r.num ? [['Nº albarán / factura', r.num]] : []), ['Entrega el vehículo', r.pers], ['Registrado por', r.nombre]]],
+      ...(r.salida ? [['Salida del taller', [['Fecha y hora', `${fmtFecha(r.salida.fecha)}${r.salida.hora ? ' · ' + r.salida.hora : ''}`], ['Kilometraje', r.salida.km ? fmtKm(r.salida.km) + ' km' : ''],
+        ['Nº de factura', r.salida.num], ['Importe', r.salida.importe ? r.salida.importe + ' €' : ''], ['Recoge el vehículo', r.salida.recoge], ['Registrado por', r.salida.nombre],
+        ...((r.salida.historial || []).length ? [['Corregida', r.salida.historial.map(h => `${h.nombre} · ${cuando(h.ts)}`).join('; ')]] : [])]]] : [])],
+    txt: r.det ? ['Detalle de la visita', r.det] : null, txt2: r.salida && r.salida.trabajo ? ['Trabajo realizado', r.salida.trabajo] : null };
   if (r.tipo === 'mantenimiento') {
     const n = (r.fotos || []).filter(f => f.rol === 'incidencia').length;
     return { secs: [['Revisión', [['Kilometraje', kmTxt(r)], ['Documentación', r.doc], ['Incidencias', r.incidencias ? `Sí${n ? ` (${n} foto${n === 1 ? '' : 's'})` : ''}` : 'No']]]],
@@ -215,7 +237,9 @@ function pFicha(v) {
     <div class="card veh-fcab"><span class="veh-ico ${cl}">${ic}</span><span><b>${esc(titulo(r))}</b><small>${esc(cuando(r.ts))} · ${esc(r.nombre || '')}</small></span>
       ${ch ? `<div class="veh-chips">${ch}</div>` : ''}</div>
     ${D.secs.map(([t, f]) => `<div class="card"><div class="veh-sec">${esc(t)}</div>${tablaDatos(f)}</div>`).join('')}
-    ${D.txt ? `<div class="card"><div class="veh-sec">${esc(D.txt[0])}</div><p class="veh-txt">${esc(D.txt[1])}</p></div>` : ''}
+    ${[D.txt, D.txt2].filter(Boolean).map(x => `<div class="card"><div class="veh-sec">${esc(x[0])}</div><p class="veh-txt">${esc(x[1])}</p></div>`).join('')}
+    ${firmasDe(r).length ? `<div class="card"><div class="veh-sec">Firmas</div><div class="veh-firmas">${firmasDe(r).map(([t, img]) => `<figure><img src="${esc(img)}" alt="${esc(t)}"><figcaption>${esc(t)}</figcaption></figure>`).join('')}</div></div>` : ''}
+    ${r.tipo === 'taller' ? (r.salida ? `<button type="button" class="btn ghost" data-veh-sal="${esc(r.id)}">✏️ Corregir salida</button>` : `<button type="button" class="btn veh-tal-b" data-veh-sal="${esc(r.id)}">🔑 Registrar salida del taller</button>`) : ''}
     <div class="card"><div class="veh-sec">Fotos (${fs.length})</div>
       ${fs.length ? `<div class="veh-miniaturas veh-fotos">${fs.map(f => `<button type="button" class="veh-mini-foto" data-foto="${esc(f.id)}" data-foto-tit="${esc(f.tit)}" data-mini="${esc(f.id)}"><span>${esc(f.txt)}</span></button>`).join('')}</div>`
         : `<p class="small" style="margin:0">${MODO !== 'real' ? 'En modo prueba no se guardan fotos.' : 'Sin fotos.'}</p>`}</div>
@@ -231,9 +255,6 @@ function cargarMiniaturas() {
 function pTal(v) {
   const T = tal;
   const campo = (k, lbl, extra = '', tipo = 'text') => `<label><span class="veh-lb">${lbl}</span><input class="field" id="veh-tal-${k}" type="${tipo}" value="${esc(T[k])}" ${extra}></label>`;
-  const foto = (k, txt, obligatoria) => `<span class="veh-lb">${txt} ${obligatoria ? req('Obligatorio') : ''}</span>` + (T[k]
-    ? `<figure class="veh-foto"><img src="${T[k].url}" alt="${esc(txt)}"><button type="button" data-veh-tal-quitar="${k}" aria-label="Quitar foto">✕</button></figure>`
-    : `<label class="veh-camara">📷 ${txt}<input type="file" accept="image/*" capture="environment" id="veh-tal-f-${k}" hidden></label>`);
   const cabecera = `<h2 class="veh-tit">Taller · Recepción</h2><p class="veh-sub">${esc(v.modelo)} · ${esc(v.matricula)}</p>
     <div class="veh-pasos" aria-label="Paso ${T.paso} de 2"><i class="on"></i><i class="${T.paso === 2 ? 'on' : ''}"></i></div>`;
   const pie = `${MODO !== 'real' ? '<p class="hint" style="margin:0">Modo prueba: las fotos no se suben a Drive; solo se guarda el registro.</p>' : ''}
@@ -259,11 +280,9 @@ function pTal(v) {
       <span class="veh-lb">¿Lleva la documentación? ${req('Obligatorio')}</span>
       ${seg('docu', T.docu, [['Sí', 'bien'], ['No', 'mal']], 'tal')}
       <div class="veh-sep"></div>
-      ${campo('num', 'Nº de albarán o factura', 'maxlength="40" autocomplete="off"')}
-      ${foto('alb', 'Foto del albarán o factura', false)}
-      <div class="veh-sep"></div>
       ${campo('pers', `Persona que entrega el vehículo ${req('Obligatorio')}`, 'maxlength="60" autocomplete="off"')}
-      ${foto('fir', 'Foto de la firma de entrega', true)}
+      ${padFirma('Firma de quien entrega el vehículo')}
+      <p class="hint" style="margin:0">La factura se registra al recoger el vehículo, en «Registrar salida».</p>
       ${pie}
       <button type="button" class="btn veh-verde" data-veh-tal-guardar ${T.enviando ? 'disabled' : ''}>${T.enviando ? 'Guardando…' : '💾 Guardar y ver hoja'}</button>
     </div>`;
@@ -281,8 +300,8 @@ async function abrirHoja(r, v, locales = {}) {
   cerrarHoja();
   const el = document.createElement('div');
   el.id = 'veh-print'; el.className = 'abierta';
-  el.setAttribute('role', 'dialog'); el.setAttribute('aria-modal', 'true'); el.setAttribute('aria-label', 'Hoja de recepción en taller');
-  el.innerHTML = `<div class="vp-barra vp-arriba"><b>Hoja de recepción</b><button type="button" class="vp-x" data-veh-hoja-cerrar aria-label="Cerrar">✕</button></div>
+  el.setAttribute('role', 'dialog'); el.setAttribute('aria-modal', 'true'); el.setAttribute('aria-label', 'Hoja de taller');
+  el.innerHTML = `<div class="vp-barra vp-arriba"><b>Hoja de taller</b><button type="button" class="vp-x" data-veh-hoja-cerrar aria-label="Cerrar">✕</button></div>
     <div class="vp-hoja"><p class="vp-cargando">Preparando la hoja…</p></div>
     <div class="vp-barra vp-abajo"><button type="button" class="btn veh-verde" data-veh-hoja-imprimir disabled>🖨️ Imprimir / Guardar PDF</button><button type="button" class="btn ghost" data-veh-hoja-cerrar>Cerrar</button></div>`;
   document.body.appendChild(el); document.body.classList.add('veh-hoja-abierta', 'veh-imprimir');
@@ -290,10 +309,13 @@ async function abrirHoja(r, v, locales = {}) {
   const urls = await Promise.all(fs.map(f => (locales[f.rol] ? Promise.resolve(locales[f.rol]) : urlFoto(f.id)).catch(() => null)));
   if (!el.isConnected) return;
   const D = datosDe(r);
-  el.querySelector('.vp-hoja').innerHTML = `<div class="vp-cab"><div><b>Distribuciones Antonio Viña</b><span>Hoja de recepción en taller</span></div><div class="vp-f">${esc(fmtFecha(r.fechaVisita || r.fecha))}<br>${esc(r.hora || hora(r.ts))}</div></div>
+  const fir = firmasDe(r);
+  el.querySelector('.vp-hoja').innerHTML = `<div class="vp-cab"><div><b>Distribuciones Antonio Viña</b><span>${r.salida ? 'Hoja de taller · entrada y salida' : 'Hoja de recepción en taller'}</span></div><div class="vp-f">${esc(fmtFecha(r.fechaVisita || r.fecha))}<br>${esc(r.hora || hora(r.ts))}</div></div>
     <h1>${esc(v.modelo)} · ${esc(v.matricula)}</h1>
     ${D.secs.map(([t, f]) => `<h2>${esc(t)}</h2><table>${f.map(([k, val]) => `<tr><th>${esc(k)}</th><td>${esc(val || '—')}</td></tr>`).join('')}</table>`).join('')}
-    ${D.txt ? `<h2>${esc(D.txt[0])}</h2><p>${esc(D.txt[1])}</p>` : ''}
+    ${[D.txt, D.txt2].filter(Boolean).map(x => `<h2>${esc(x[0])}</h2><p>${esc(x[1])}</p>`).join('')}
+    ${!r.salida && r.tipo === 'taller' ? '<h2>Salida del taller</h2><p><i>Pendiente: el vehículo sigue en el taller.</i></p>' : ''}
+    ${fir.length ? `<div class="vp-firmas vp-firmas-img">${fir.map(([t, img]) => `<div><img src="${esc(img)}" alt=""><span>${esc(t)}</span></div>`).join('')}</div>` : ''}
     ${fs.length ? `<h2>Fotos</h2><div class="vp-fotos">${fs.map((f, i) => urls[i] ? `<figure><img src="${urls[i]}" alt="${esc(f.txt)}"><figcaption>${esc(f.txt)}</figcaption></figure>` : `<figure class="vp-sin"><figcaption>${esc(f.txt)} (no se pudo cargar)</figcaption></figure>`).join('')}</div>` : ''}
     <p class="vp-pie">Registrado en la app por ${esc(r.nombre || '')} · ${esc(cuando(r.ts))}</p>`;
   await Promise.all([...el.querySelectorAll('img')].map(i => i.complete ? null : new Promise(ok => { i.onload = i.onerror = ok; })));
@@ -422,7 +444,38 @@ async function guardarMan() {
   finally { man.enviando = false; pintar(); }
 }
 
-function limpiarTal(conservar) { if (!conservar) [tal.alb, tal.fir].forEach(f => f && URL.revokeObjectURL(f.url)); tal = talVacio(); }
+function limpiarTal() { tal = talVacio(); }
+function limpiarSal(conservar) { if (sal.fac && !conservar) URL.revokeObjectURL(sal.fac.url); sal = salVacio(); }
+function abrirSal(id) {
+  const r = regs.find(x => x.id === id); if (!r) return;
+  limpiarSal(); const s = r.salida;
+  sal = { ...salVacio(), reg: id, corrige: !!s, fecha: s ? s.fecha : ctx.hoy(), hora: s ? s.hora : horaAhora(), km: s && s.km ? String(s.km) : '', trabajo: s ? s.trabajo || '' : '',
+    num: s ? s.num || '' : '', importe: s ? s.importe || '' : '', recoge: s ? s.recoge || '' : '', fdedo: s ? s.firma || null : null };
+  pant = 'sal';
+}
+async function guardarSal() {
+  const v = vehs[sel], S = sal, r = regs.find(x => x.id === S.reg); if (!v || !r || S.enviando) return;
+  const km = Number(S.km), real = MODO === 'real';
+  S.error = !S.fecha ? 'Indica la fecha de recogida.' : !S.km || !Number.isFinite(km) || km <= 0 ? 'Escribe el kilometraje.'
+    : km < Number(r.km || 0) ? `El kilometraje no puede ser menor que el de entrada (${fmtKm(r.km)} km).`
+    : S.importe && !/^\d+([.,]\d{1,2})?$/.test(S.importe.trim()) ? 'Escribe el importe solo con números, por ejemplo 245,30.'
+    : !S.recoge.trim() ? 'Escribe quién recoge el vehículo.' : !S.fdedo ? 'Falta la firma de quien recoge el vehículo.' : '';
+  if (S.error) { pintar(); return; }
+  S.enviando = true; pintar();
+  try {
+    let fotos = (r.salida && r.salida.fotos) || [];
+    if (S.fac && real) { const sub = await subirFotos(v, 'Taller', [S.fac.blob]); fotos = [...fotos, ...sub.map(f => ({ ...f, rol: 'factura' }))]; sub.forEach(f => guardarEnCache(f.id, S.fac.url)); }
+    const f = ctx.firma(), prev = r.salida;
+    const salida = { fecha: S.fecha, hora: S.hora, km, trabajo: S.trabajo.trim(), num: S.num.trim(), importe: S.importe.trim().replace('.', ','), recoge: S.recoge.trim(), firma: S.fdedo, fotos,
+      nombre: prev ? prev.nombre : f.nombre, uid: prev ? prev.uid : f.uid, ts: prev ? prev.ts : f.ts,
+      historial: prev ? [...(prev.historial || []), { nombre: f.nombre, uid: f.uid, ts: f.ts }] : [] };
+    await setDoc(doc(db, 'vehiculos', v.id, 'registros', r.id), { salida }, { merge: true });
+    const corr = S.corrige; limpiarSal(real); ficha = r.id; pant = 'ficha'; pintar(); scrollTo(0, 0);
+    ctx.toast(corr ? 'Salida corregida' : '✓ Salida del taller guardada');
+    abrirHoja({ ...r, salida }, v);
+  } catch (e) { console.error(e); sal.error = msgError(e); }
+  finally { sal.enviando = false; if (pant === 'sal') pintar(); }
+}
 function abrirTal() { limpiarTal(); tal.fv = ctx.hoy(); tal.hora = horaAhora(); }
 function validarTal1() {
   const T = tal, km = Number(T.km);
@@ -431,24 +484,16 @@ function validarTal1() {
 async function guardarTal() {
   const v = vehs[sel], T = tal; if (!v || T.enviando) return;
   const real = MODO === 'real';
-  T.error = validarTal1() || (!T.docu ? 'Indica si lleva la documentación.' : !T.pers.trim() ? 'Escribe quién entrega el vehículo.' : real && !T.fir ? 'Falta la foto de la firma de entrega.' : '');
+  T.error = validarTal1() || (!T.docu ? 'Indica si lleva la documentación.' : !T.pers.trim() ? 'Escribe quién entrega el vehículo.' : !T.fdedo ? 'Falta la firma de quien entrega el vehículo.' : '');
   if (T.error) { if (validarTal1()) T.paso = 1; pintar(); return; }
   T.enviando = true; pintar();
   try {
-    const sube = [T.alb && ['albaran', T.alb], T.fir && ['firma', T.fir]].filter(Boolean);
-    let fotos = [];
-    const locales = {};
-    if (real && sube.length) {
-      const subidas = await subirFotos(v, 'Taller', sube.map(([, f]) => f.blob));
-      fotos = subidas.map((f, i) => ({ ...f, rol: sube[i][0] }));
-      fotos.forEach((f, i) => { guardarEnCache(f.id, sube[i][1].url); locales[f.rol] = sube[i][1].url; });
-    }
     const f = ctx.firma(), id = `tal__${Date.now()}`;
     const r = { tipo: 'taller', taller: T.taller.trim(), tel: T.tel.trim(), km: Number(T.km), comb: T.comb, fechaVisita: T.fv || ctx.hoy(), hora: T.hora || horaAhora(),
-      motivo: T.motivo.trim(), det: T.det.trim(), docu: T.docu, num: T.num.trim(), pers: T.pers.trim(), fotos, fecha: ctx.hoy(), nombre: f.nombre, uid: f.uid, ts: f.ts };
+      motivo: T.motivo.trim(), det: T.det.trim(), docu: T.docu, pers: T.pers.trim(), firmaImg: T.fdedo, fotos: [], fecha: ctx.hoy(), nombre: f.nombre, uid: f.uid, ts: f.ts };
     await setDoc(doc(db, 'vehiculos', v.id, 'registros', id), r);
-    limpiarTal(real); ficha = id; pant = 'ficha'; pintar(); scrollTo(0, 0); ctx.toast('Recepción en taller guardada');
-    abrirHoja({ ...r, id }, v, locales);
+    limpiarTal(); ficha = id; pant = 'ficha'; pintar(); scrollTo(0, 0); ctx.toast('Recepción guardada: el vehículo queda «En taller»');
+    abrirHoja({ ...r, id }, v);
   } catch (e) { console.error(e); tal.error = msgError(e); }
   finally { tal.enviando = false; if (pant === 'tal') pintar(); }
 }
@@ -469,12 +514,92 @@ async function guardarRep() {
   finally { rep.enviando = false; pintar(); }
 }
 
+
+/* ================= firma con el dedo (recepción y salida del taller) ================= */
+// Firmas guardadas en una visita al taller: [[texto, imagen]].
+const firmasDe = r => r.tipo !== 'taller' ? [] : [
+  r.firmaImg && [`Entrega: ${r.pers || ''}`, r.firmaImg],
+  r.salida && r.salida.firma && [`Recoge: ${r.salida.recoge || ''}`, r.salida.firma],
+].filter(Boolean);
+const padFirma = txt => `<span class="veh-lb">${txt} ${req('Obligatorio')}</span>
+  <div class="veh-pad"><canvas id="veh-firma"></canvas><span id="veh-firma-ph">Firma aquí con el dedo</span></div>
+  <button type="button" class="veh-atras" data-veh-firma-borrar>Borrar firma</button>`;
+// Se vuelve a montar cada vez que se pinta la pantalla; la firma ya hecha se dibuja de nuevo.
+function montarFirma(o) {
+  const cv = document.getElementById('veh-firma'); if (!cv) return;
+  const r = cv.getBoundingClientRect(), d = window.devicePixelRatio || 1, x = cv.getContext('2d');
+  cv.width = Math.max(1, r.width * d); cv.height = Math.max(1, r.height * d);
+  x.setTransform(d, 0, 0, d, 0, 0); x.lineWidth = 2.6; x.lineCap = 'round'; x.lineJoin = 'round'; x.strokeStyle = '#000';
+  const ph = document.getElementById('veh-firma-ph');
+  if (o.fdedo) {
+    ph.hidden = true;
+    const im = new Image();
+    im.onload = () => { const k = Math.min(r.width * .9 / im.width, r.height * .9 / im.height, 1), w = im.width * k, h = im.height * k; x.drawImage(im, (r.width - w) / 2, (r.height - h) / 2, w, h); };
+    im.src = o.fdedo;
+  }
+  let dib = false, hay = false;
+  const pt = e => { const b = cv.getBoundingClientRect(); return [e.clientX - b.left, e.clientY - b.top]; };
+  cv.addEventListener('pointerdown', e => { e.preventDefault(); dib = true; try { cv.setPointerCapture(e.pointerId); } catch (z) { /* */ } const [a, b] = pt(e); x.beginPath(); x.moveTo(a, b); ph.hidden = true; });
+  cv.addEventListener('pointermove', e => { if (!dib) return; const [a, b] = pt(e); x.lineTo(a, b); x.stroke(); hay = true; });
+  const fin = () => { if (!dib) return; dib = false; if (hay) { o.fdedo = recortarFirma(cv); o.error = ''; } };
+  cv.addEventListener('pointerup', fin); cv.addEventListener('pointercancel', fin);
+}
+// Recorta a lo dibujado y limita a 500 px de ancho (pesa poco y sale grande en la hoja).
+function recortarFirma(cv) {
+  const c2 = cv.getContext('2d'), w = cv.width, h = cv.height, px = c2.getImageData(0, 0, w, h).data;
+  let x0 = w, y0 = h, x1 = 0, y1 = 0;
+  for (let y = 0; y < h; y += 2) for (let x = 0; x < w; x += 2) if (px[(y * w + x) * 4 + 3] > 20) { if (x < x0) x0 = x; if (x > x1) x1 = x; if (y < y0) y0 = y; if (y > y1) y1 = y; }
+  if (x1 <= x0 || y1 <= y0) { x0 = 0; y0 = 0; x1 = w; y1 = h; }
+  const m = 6; x0 = Math.max(0, x0 - m); y0 = Math.max(0, y0 - m);
+  const cw = Math.min(w, x1 + m) - x0, ch = Math.min(h, y1 + m) - y0, k = Math.min(1, 500 / cw);
+  const c = document.createElement('canvas'); c.width = Math.round(cw * k); c.height = Math.max(1, Math.round(ch * k));
+  c.getContext('2d').drawImage(cv, x0, y0, cw, ch, 0, 0, c.width, c.height);
+  return c.toDataURL('image/png');
+}
+
+/* ================= salida del taller ================= */
+function pSal(v) {
+  const S = sal, r = regs.find(x => x.id === S.reg);
+  if (!r) return `${atras('hist', 'Historial')}<div class="empty"><p>Cargando la visita…</p></div>`;
+  const campo = (k, lbl, extra = '', tipo = 'text') => `<label><span class="veh-lb">${lbl}</span><input class="field" id="veh-sal-${k}" type="${tipo}" value="${esc(S[k])}" ${extra}></label>`;
+  const nFac = ((r.salida && r.salida.fotos) || []).length;
+  return `<button type="button" class="veh-atras" data-veh-ficha="${esc(r.id)}">‹ Ficha de la visita</button>
+    <h2 class="veh-tit">Taller · ${S.corrige ? 'Corregir salida' : 'Salida'}</h2><p class="veh-sub">${esc(v.modelo)} · ${esc(v.matricula)}</p>
+    <div class="card veh-form">
+      <span class="veh-sec">Recogida</span>
+      <p class="hint" style="margin:0">Entró el ${esc(fmtFecha(r.fechaVisita || r.fecha))} con ${r.km ? fmtKm(r.km) + ' km' : '—'} · ${esc(r.taller || '')} · ${esc(r.motivo || '')}</p>
+      <div class="veh-dos">${campo('fecha', `Fecha ${req('Obligatorio')}`, '', 'date')}${campo('hora', 'Hora', '', 'time')}</div>
+      ${campo('km', `Kilometraje ${req('Obligatorio')}`, 'inputmode="numeric" min="0" step="1"', 'number')}
+      <label><span class="veh-lb">Trabajo realizado</span><textarea class="field veh-nota" id="veh-sal-trabajo" rows="2" maxlength="600">${esc(S.trabajo)}</textarea></label>
+    </div>
+    <div class="card veh-form">
+      <span class="veh-sec">Factura (opcional)</span>
+      <div class="veh-dos">${campo('num', 'Nº de factura', 'maxlength="40" autocomplete="off"')}${campo('importe', 'Importe (€)', 'inputmode="decimal" maxlength="12" placeholder="Ej. 245,30" autocomplete="off"')}</div>
+      ${S.fac ? `<figure class="veh-foto"><img src="${S.fac.url}" alt="Factura"><button type="button" data-veh-sal-quitar aria-label="Quitar foto">✕</button></figure>`
+        : `<label class="veh-camara">📷 ${nFac ? 'Añadir otra foto de la factura' : 'Foto de la factura'}<input type="file" accept="image/*" capture="environment" id="veh-sal-f" hidden></label>`}
+      ${nFac ? `<p class="hint" style="margin:0">Ya hay ${nFac} foto${nFac === 1 ? '' : 's'} de la factura guardada${nFac === 1 ? '' : 's'}.</p>` : ''}
+    </div>
+    <div class="card veh-form">
+      <span class="veh-sec">Quién recoge</span>
+      ${campo('recoge', `Persona que recoge el vehículo ${req('Obligatorio')}`, 'maxlength="60" autocomplete="off"')}
+      ${padFirma('Firma de quien recoge el vehículo')}
+      ${MODO !== 'real' ? '<p class="hint" style="margin:0">Modo prueba: la foto no se sube a Drive; solo se guarda el registro.</p>' : ''}
+      <p class="veh-err" ${S.error ? '' : 'hidden'}>${esc(S.error)}</p>
+      <button type="button" class="btn veh-verde" data-veh-sal-guardar ${S.enviando ? 'disabled' : ''}>${S.enviando ? 'Guardando…' : S.corrige ? '💾 Guardar corrección y ver hoja' : '💾 Guardar salida y ver hoja'}</button>
+    </div>`;
+}
+
 /* ================= eventos ================= */
 function clic(e) {
-  const t = e.target.closest('[data-veh-sel],[data-veh-ir],[data-veh-pronto],[data-veh-borrar],[data-veh-quitar],[data-veh-guardar],[data-veh-revisar],[data-veh-cargar],[data-veh-cancelar],[data-veh-anadir],[data-veh-editar],[data-veh-ed-ok],[data-veh-ed-no],[data-veh-activo],[data-veh-man],[data-veh-man-quitar],[data-veh-man-guardar],[data-veh-ficha],[data-veh-pdf],[data-veh-tal-sig],[data-veh-tal-paso],[data-veh-tal-quitar],[data-veh-tal-guardar],[data-veh-hoja-cerrar],[data-veh-hoja-imprimir]');
+  const t = e.target.closest('[data-veh-sel],[data-veh-ir],[data-veh-pronto],[data-veh-borrar],[data-veh-quitar],[data-veh-guardar],[data-veh-revisar],[data-veh-cargar],[data-veh-cancelar],[data-veh-anadir],[data-veh-editar],[data-veh-ed-ok],[data-veh-ed-no],[data-veh-activo],[data-veh-man],[data-veh-man-quitar],[data-veh-man-guardar],[data-veh-ficha],[data-veh-pdf],[data-veh-tal-sig],[data-veh-tal-paso],[data-veh-tal-quitar],[data-veh-tal-guardar],[data-veh-hoja-cerrar],[data-veh-hoja-imprimir],[data-veh-sal],[data-veh-sal-guardar],[data-veh-sal-quitar],[data-veh-firma-borrar]');
   if (!t) return;
   const d = t.dataset;
   if (d.vehSel) { sel = d.vehSel; suscribirRegistros(sel); pant = 'veh'; pintar(); scrollTo(0, 0); return; }
+  if (d.vehSal) { abrirSal(d.vehSal); pintar(); scrollTo(0, 0); return; }
+  if ('vehSalGuardar' in d) { guardarSal(); return; }
+  if ('vehSalQuitar' in d) { if (sal.fac) URL.revokeObjectURL(sal.fac.url); sal.fac = null; pintar(); return; }
+  if ('vehFirmaBorrar' in d) { const o = pant === 'sal' ? sal : tal; o.fdedo = null; pintar(); return; }
+  if (pant === 'sal' && (d.vehIr || d.vehFicha)) limpiarSal();
   if (d.vehIr) { if (d.vehIr === 'lista') { sel = null; suscribirRegistros(null); } if (pant === 'rep' && d.vehIr !== 'rep') limpiarRep(); if (pant === 'man' && d.vehIr !== 'man') limpiarMan(); if (pant === 'tal' && d.vehIr !== 'tal') limpiarTal(); if (d.vehIr === 'tal') abrirTal(); pant = d.vehIr; pintar(); scrollTo(0, 0); return; }
   if (d.vehPronto) { ctx.toast(`${d.vehPronto}: próximamente`); return; }
   if ('vehBorrar' in d) { q = ''; const i = document.getElementById('veh-q'); if (i) { i.value = ''; i.focus(); } pintarLista(); return; }
@@ -523,10 +648,17 @@ function escribir(e) {
   else if (id === 'veh-man-km') man.km = e.target.value;
   else if (id === 'veh-man-desc') man.desc = e.target.value;
   else if (id.startsWith('veh-tal-') && !id.startsWith('veh-tal-f-')) { const k = id.slice(8); if (k in tal) tal[k] = e.target.value; }
+  else if (id.startsWith('veh-sal-') && id !== 'veh-sal-f') { const k = id.slice(8); if (k in sal) sal[k] = e.target.value; }
 }
 async function cambiar(e) {
   const id = e.target.id;
   if (id === 'veh-tal-comb') { tal.comb = e.target.value; return; }
+  if (id === 'veh-sal-f') {
+    const file = e.target.files && e.target.files[0]; if (!file) return;
+    try { const blob = await comprimir(file); if (sal.fac) URL.revokeObjectURL(sal.fac.url); sal.fac = { blob, url: URL.createObjectURL(blob) }; sal.error = ''; }
+    catch (err) { console.error(err); sal.error = 'No se pudo leer la foto. Prueba otra vez.'; }
+    pintar(); return;
+  }
   if (id.startsWith('veh-tal-f-')) {
     const k = id.slice(10), file = e.target.files && e.target.files[0]; if (!file || !(k in tal)) return;
     try { const blob = await comprimir(file); tal[k] = { blob, url: URL.createObjectURL(blob) }; tal.error = ''; }

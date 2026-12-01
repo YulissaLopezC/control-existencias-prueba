@@ -678,3 +678,23 @@ body.veh-hoja-abierta{overflow:hidden}
 #res-ent .ent-fila .ok{color:var(--ok);font-weight:700;white-space:nowrap}
 #res-ent .ent-fila .pend{color:var(--warn);font-weight:700;white-space:nowrap}
 #res-ent .ent-fila small{grid-column:1/-1;color:var(--muted)}
+/* Taller: firma con el dedo, salida del taller y botón de historial */
+.veh-pad{position:relative;height:150px;background:#fff;border:2px dashed var(--line);border-radius:12px;touch-action:none}
+.veh-pad canvas{position:absolute;inset:0;width:100%;height:100%}
+.veh-pad span{position:absolute;inset:0;display:grid;place-items:center;color:#8a949e;pointer-events:none}
+.veh-hist-b{display:flex;align-items:center;gap:12px;width:100%;margin-top:12px;padding:12px 14px;border:1.5px solid var(--accent);border-radius:12px;background:var(--surface);color:var(--fg);text-align:left;cursor:pointer}
+.veh-hist-b b{display:block;font-size:1.1rem;color:var(--accent)}
+.veh-hist-b small{display:block;color:var(--muted)}
+.veh-hist-b .veh-ico{background:var(--surface-2)}
+.veh-hist-b .car{margin-left:auto;color:var(--accent);font-size:1.4rem}
+.veh-entaller{display:block;width:100%;margin:6px 0 12px;padding:12px 14px;border:0;border-radius:12px;background:var(--warn-bg);color:var(--warn);font-weight:800;font-size:1rem;text-align:left;cursor:pointer}
+.veh-entaller small{display:block;font-weight:600;opacity:.85}
+.veh-chip.tal{background:var(--warn-bg);color:var(--warn)}
+.btn.veh-tal-b{width:100%;background:#8a5a00;border-color:#8a5a00;color:#fff;margin-bottom:10px}
+.veh-ficha-b{width:100%}
+.veh-firmas{display:grid;grid-template-columns:1fr 1fr;gap:10px}
+.veh-firmas figure{margin:0;background:#fff;border:1px solid var(--line);border-radius:8px;padding:4px;text-align:center}
+.veh-firmas img{max-width:100%;height:60px;object-fit:contain}
+.veh-firmas figcaption{font-size:.8rem;color:#555}
+#veh-print .vp-firmas-img div{display:flex;flex-direction:column;justify-content:flex-end;min-height:70px;text-align:center}
+#veh-print .vp-firmas-img img{width:auto;max-height:60px;max-width:100%;object-fit:contain;border:0;margin:0 auto}
