@@ -133,7 +133,7 @@ function abrirEntregaCli(n) {
       toast('Entrega deshecha: el cliente vuelve a pendiente');
     },
   };
-  if (!entCargando) entCargando = import('./entrega.js?v=4');
+  if (!entCargando) entCargando = import('./entrega.js?v=5');
   entCargando.then(m => m.abrirEntrega(datos, opciones))
     .catch(e => { console.error('entrega.js', e); entCargando = null; toast('No se pudo abrir la confirmación de entrega'); });
 }
@@ -506,7 +506,16 @@ function productosClienteHTML(c) {
       const pide = as.reduce((s, a) => s + a.q, 0), lle = as.reduce((s, a) => s + lleva(pr, a), 0), ex = as.reduce((s, a) => s + (a.extra || 0), 0);
       const um = isEK(pr) ? 'EK' : (pr.um || 'UNIDAD');
       const difiere = Math.abs(lle - pide) > 0.0001;
-      filas.push(`<li><span class="code">${esc(pr.c)}</span><span class="d">${esc(pr.d)}</span><span class="q"><b>${fmtQ(pide)}</b> ${esc(um)}${difiere ? `<small class="lleva">lleva ${fmtQ(lle)}</small>` : ''}${ex ? `<small class="tag-extra">＋ ${txtExtra(pide, ex)}</small>` : ''}</span>${recMini(pr)}</li>`);
+      // Productos al peso: lo que manda son los kilos que se le llevan (lo mismo que sale en el ticket).
+      let qHTML = `<b>${fmtQ(pide)}</b> ${esc(um)}${difiere ? `<small class="lleva">lleva ${fmtQ(lle)}</small>` : ''}`;
+      if (isEK(pr) && lle > 0) {
+        const kg = as.reduce((s, a) => s + kgCli(pr, a), 0), pesadas = as.reduce((s, a) => s + piezasPesadas(pr, a), 0), faltan = Math.round(lle) - pesadas;
+        const pz = `${fmtQ(lle)} pz${difiere ? ` · pidió ${fmtQ(pide)}` : ''}`;
+        qHTML = kg > 0
+          ? `<b>${fmtKg(kg)}</b><small class="pz">${pz}</small>${faltan > 0 ? `<small class="sinpeso">falta ${faltan} peso${faltan === 1 ? '' : 's'}</small>` : ''}`
+          : `<b>${fmtQ(lle)}</b> pz<small class="sinpeso">sin pesar</small>${difiere ? `<small class="pz">pidió ${fmtQ(pide)}</small>` : ''}`;
+      }
+      filas.push(`<li><span class="code">${esc(pr.c)}</span><span class="d">${esc(pr.d)}</span><span class="q">${qHTML}${ex ? `<small class="tag-extra">＋ ${txtExtra(pide, ex)}</small>` : ''}</span>${recMini(pr)}</li>`);
     });
     if (filas.length) gs.push(`<div class="cp-g"><div class="cp-h">${esc(gr.g)}${chofAlm(gr.g) ? ' · ' + esc(nombreDe(chofAlm(gr.g))) : ''}</div><ul>${filas.join('')}</ul></div>`);
   });
