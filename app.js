@@ -133,7 +133,7 @@ function abrirEntregaCli(n) {
       toast('Entrega deshecha: el cliente vuelve a pendiente');
     },
   };
-  if (!entCargando) entCargando = import('./entrega.js?v=4');
+  if (!entCargando) entCargando = import('./entrega.js?v=5');
   entCargando.then(m => m.abrirEntrega(datos, opciones))
     .catch(e => { console.error('entrega.js', e); entCargando = null; toast('No se pudo abrir la confirmación de entrega'); });
 }

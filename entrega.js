@@ -57,7 +57,7 @@ body.ent-abierta{overflow:hidden}
 .ent-tk{background:#fff;color:#000;width:58mm;padding:3mm 4mm 4mm;font:9pt/1.3 Arial,Helvetica,sans-serif;box-sizing:border-box}
 .ent-tk .c{text-align:center}.ent-tk .b{font-weight:700}
 .ent-tk hr{border:0;border-top:1px dashed #000;margin:2mm 0}
-.ent-tk .ln{display:grid;grid-template-columns:11mm minmax(0,1fr);gap:1mm;margin:1.2mm 0;break-inside:avoid}
+.ent-tk .ln{display:grid;grid-template-columns:15mm minmax(0,1fr);gap:1mm;margin:1.2mm 0;break-inside:avoid}
 .ent-tk .ln small{display:block;font-size:7.5pt}
 .ent-tk .ent-firma{height:18mm;border-bottom:1px solid #000;display:flex;align-items:flex-end;justify-content:center}
 .ent-copia{font-size:7.5pt;text-align:center;margin-bottom:1.5mm}
@@ -83,14 +83,17 @@ body.ent-abierta{overflow:hidden}
 
 /* ---------- papel ---------- */
 const firmaHTML = () => firma ? `<img src="${firma}" alt="Firma del cliente">` : '<span class="ent-sinfirma">(sin firma)</span>';
+// Productos al peso (EK): la cantidad que manda son los kilos; las piezas van debajo.
+const fKg = kg => kg.toFixed(3).replace('.', ',') + ' kg';
 function lineaQ(l) {
   if (l.q === 0) return 'No va';
+  if (l.um === 'EK' && l.kg > 0) return fKg(l.kg);
   return fQ(l.q) + ' ' + (l.um === 'EK' ? 'pz' : 'UD');
 }
 function notaLinea(l) {
   const n = [];
+  if (l.um === 'EK' && l.q > 0) n.push(l.kg > 0 ? `${fQ(l.q)} pz` : `${fQ(l.q)} pz · sin pesar`);
   if (Math.abs(l.q - l.pide) > 0.0001) n.push(l.q === 0 ? `pidió ${fQ(l.pide)}, no se entrega` : `pidió ${fQ(l.pide)}`);
-  if (l.um === 'EK' && l.kg > 0) n.push(l.kg.toFixed(3).replace('.', ',') + ' kg');
   return n;
 }
 const bultos = () => D.lineas.reduce((s, l) => s + (l.q || 0), 0);
