@@ -728,3 +728,7 @@ body.veh-hoja-abierta{overflow:hidden}
 .alm-pm.neg{background:var(--accent);color:var(--accent-fg)}
 .alm-rec-card .veh-dos>label{min-width:0}
 .alm-temp .field{min-width:0;width:100%}
+/* Vehículos: entrada del chófer («Hoy no llevo vehículo») y confirmar quedarse un vehículo que lleva otro */
+.veh-sinveh{justify-content:center;margin-top:10px;border:1.5px dashed var(--muted);background:transparent;color:var(--muted);font-weight:700;min-height:52px}
+.veh-tomar{margin:-2px 0 6px;padding:12px;border:1.5px solid var(--warn);border-radius:10px;background:var(--warn-bg);display:grid;gap:10px}
+.veh-tomar p{margin:0;color:var(--fg)}

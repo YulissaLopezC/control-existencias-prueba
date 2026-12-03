@@ -1,6 +1,9 @@
 // Vehículos. Oficina ve todos los vehículos. Cada chófer elige el que lleva hoy («¿Qué vehículo llevas
 // hoy?», se puede cambiar) y solo ve ese; qué lleva cada uno se guarda en config/vehiculosHoy
-// ({ uid: { v, fecha, nombre } }) y oficina lo ve en la lista. Alta, carga masiva y desactivar: solo oficina.
+// ({ uid: { v, fecha, nombre } }; «Hoy no llevo vehículo» = { v: null, sin: true, fecha, nombre }) y oficina lo ve
+// en la lista. Al entrar, un chófer sin vehículo hoy pasa por «¿Qué vehículo llevas hoy?» antes de la app
+// (comprobarEntrada / modo «entrada»). Si elige uno que ya lleva otro chófer, se le pide confirmación y
+// al otro se le quita (la próxima vez que entre se le vuelve a preguntar). Alta, carga masiva y desactivar: solo oficina.
 // - Pestaña «Vehículos»: buscar y elegir vehículo → Repostaje (foto del ticket + km + nota),
 //   Mantenimiento (km, documentación, foto de limpieza, incidencias con fotos) y Taller (recepción
 //   en 2 pasos con firma con el dedo; luego «Registrar salida» con factura opcional y firma de quien
@@ -23,7 +26,7 @@ let ctx = null;                 // de app.js: firma(), toast(t), hoy()
 let vehs = {}, unsubV = null, errV = false;
 let regs = [], unsubR = null, regDe = null;
 let pant = 'lista', sel = null, q = '';
-let hoyV = {}, hoyListo = false, unsubH = null, eligiendo = false, soltando = false; // vehículo que lleva cada chófer hoy
+let hoyV = {}, hoyListo = false, unsubH = null, eligiendo = false, soltando = false, vehsListo = false, tomar = null, entrada = null, esperan = []; // vehículo que lleva cada chófer hoy
 let rep = { foto: null, km: '', nota: '', error: '', enviando: false };
 const MAX_INC = 6;
 const manVacio = () => ({ km: '', doc: '', lim: null, inc: '', fotos: [], desc: '', error: '', enviando: false });
@@ -65,19 +68,42 @@ const miUid = () => ctx ? ctx.firma().uid : null;
 const vale = x => x && x.fecha === ctx.hoy() && vehs[x.v] && vehs[x.v].activo !== false;
 const miVeh = () => { const x = hoyV[miUid()]; return vale(x) ? x.v : null; };
 const quienLleva = id => Object.values(hoyV).filter(x => vale(x) && x.v === id).map(x => x.nombre || '').filter(Boolean);
+const otrosQueLlevan = id => Object.entries(hoyV).filter(([u, x]) => u !== miUid() && vale(x) && x.v === id).map(([u]) => u);
+const sinHoy = () => { const x = hoyV[miUid()]; return !!(x && x.sin && x.fecha === ctx.hoy()); };
+// Al entrar (app.js): fn(true) si el chófer tiene que elegir vehículo antes de usar la app.
+export function comprobarEntrada(fn) { esperan.push(fn); suscribir(); avisar(); }
+function avisar() {
+  if (!esperan.length || !((hoyListo && vehsListo) || errV)) return;
+  const nec = !ofi() && !errV && activos().length > 0 && !miVeh() && !sinHoy();
+  esperan.splice(0).forEach(f => f(nec));
+}
 function suscribirHoy() {
   if (unsubH) return;
   unsubH = onSnapshot(doc(db, 'config', 'vehiculosHoy'), s => {
-    const antes = hoyListo; hoyV = (s.exists() ? s.data() : null) || {}; hoyListo = true;
+    const antes = hoyListo; hoyV = (s.exists() ? s.data() : null) || {}; hoyListo = true; avisar();
     // No se repinta un formulario a medio rellenar (se perdería lo que se está escribiendo).
     if (!antes || ofi() || pant === 'lista' || pant === 'veh') pintarTodo(); else if (elAdmin) pintarAdmin();
   },
-    e => { console.error('vehiculosHoy', e); hoyListo = true; unsubH = null; pintarTodo(); });
+    e => { console.error('vehiculosHoy', e); hoyListo = true; unsubH = null; avisar(); pintarTodo(); });
 }
 async function elegirVeh(id) {
-  const f = ctx.firma(), x = { v: id, fecha: ctx.hoy(), nombre: f.nombre };
-  hoyV = { ...hoyV, [f.uid]: x }; eligiendo = false; q = ''; sel = id; suscribirRegistros(id); pant = 'veh'; pintar(); scrollTo(0, 0);
-  try { await setDoc(doc(db, 'config', 'vehiculosHoy'), { [f.uid]: x }, { merge: true }); ctx.toast(`🔑 Hoy llevas ${vehs[id] ? vehs[id].modelo : id}`); }
+  // Si otro chófer lo lleva hoy: primero se pide confirmación; al confirmar, al otro se le quita.
+  const otros = otrosQueLlevan(id);
+  if (otros.length && tomar !== id) { tomar = id; pintarLista(); return; }
+  const f = ctx.firma(), x = { v: id, fecha: ctx.hoy(), nombre: f.nombre }, cambios = { [f.uid]: x };
+  otros.forEach(u => { cambios[u] = null; });
+  const fin = entrada; tomar = null;
+  hoyV = { ...hoyV, ...cambios }; eligiendo = false; q = ''; sel = id; suscribirRegistros(id); pant = 'veh';
+  if (fin) { entrada = null; fin(); } else { pintar(); scrollTo(0, 0); }
+  try { await setDoc(doc(db, 'config', 'vehiculosHoy'), cambios, { merge: true }); ctx.toast(`🔑 Hoy llevas ${vehs[id] ? vehs[id].modelo : id}`); }
+  catch (e) { errGuardar(e); }
+}
+// «Hoy no llevo vehículo» (solo al entrar): se recuerda hasta el día siguiente. Luego puede elegir uno en Vehículos.
+async function sinVehiculo() {
+  const f = ctx.firma(), x = { v: null, sin: true, fecha: ctx.hoy(), nombre: f.nombre };
+  hoyV = { ...hoyV, [f.uid]: x }; tomar = null; q = '';
+  const fin = entrada; entrada = null; if (fin) fin(); else pintar();
+  try { await setDoc(doc(db, 'config', 'vehiculosHoy'), { [f.uid]: x }, { merge: true }); ctx.toast('Hoy sin vehículo. Si te asignan uno, elígelo en Vehículos.'); }
   catch (e) { errGuardar(e); }
 }
 // «Soltar»: el chófer deja el vehículo sin elegir otro (ya no sale como suyo hoy).
@@ -90,8 +116,8 @@ async function soltarVeh() {
 function suscribir() {
   suscribirHoy();
   if (unsubV) return;
-  unsubV = onSnapshot(collection(db, 'vehiculos'), s => { vehs = {}; s.forEach(x => vehs[x.id] = { ...x.data(), id: x.id }); errV = false; pintarTodo(); },
-    e => { console.error('vehiculos', e); errV = true; unsubV = null; pintarTodo(); });
+  unsubV = onSnapshot(collection(db, 'vehiculos'), s => { vehs = {}; s.forEach(x => vehs[x.id] = { ...x.data(), id: x.id }); errV = false; vehsListo = true; avisar(); pintarTodo(); },
+    e => { console.error('vehiculos', e); errV = true; unsubV = null; avisar(); pintarTodo(); });
 }
 // Al cambiar de usuario (Salir / entrar con otro): se cortan las conexiones de la sesión anterior y se
 // empieza de cero; la próxima vez que se abra Vehículos se conecta con la sesión nueva.
@@ -99,7 +125,7 @@ export function reiniciarVehiculos() {
   if (unsubV) { unsubV(); unsubV = null; }
   if (unsubR) { unsubR(); unsubR = null; }
   if (unsubH) { unsubH(); unsubH = null; }
-  hoyV = {}; hoyListo = false; eligiendo = false; soltando = false;
+  hoyV = {}; hoyListo = false; eligiendo = false; soltando = false; vehsListo = false; tomar = null; entrada = null; esperan = [];
   vehs = {}; regs = []; regDe = null; errV = false;
   pant = 'lista'; sel = null; q = ''; ficha = null; pegado = null; editando = null;
   limpiarRep(); limpiarMan(); limpiarTal(); limpiarSal(); cerrarHoja();
@@ -118,7 +144,8 @@ function suscribirRegistros(id) {
 function pintarTodo() { if (elVista) pintar(); if (elAdmin) pintarAdmin(); }
 
 /* ================= pestaña Vehículos ================= */
-export function renderVista(el) { elVista = el; suscribir(); pintar(); }
+// op.entrada(): modo entrada (antes de la app); se llama cuando el chófer elige vehículo o «Hoy no llevo vehículo».
+export function renderVista(el, op) { elVista = el; entrada = op && op.entrada || null; if (entrada) { eligiendo = true; pant = 'lista'; } suscribir(); pintar(); }
 function pintar() {
   const el = elVista; if (!el) return;
   if (errV) { el.innerHTML = '<div class="empty"><p>No se pudo leer la lista de vehículos. Revisa que estén publicadas las reglas de Firebase.</p></div>'; return; }
@@ -142,11 +169,12 @@ const atras = (a, t) => `<button type="button" class="veh-atras" data-veh-ir="${
 const cab = v => `<h2 class="veh-tit">${esc(v.modelo)}</h2><p class="veh-sub">${esc(v.matricula)}</p>`;
 
 function pLista() {
-  if (!ofi()) return `<h2 class="veh-tit">¿Qué vehículo llevas hoy?</h2><p class="veh-sub">${miVeh() ? 'Se elige una vez al día y se puede cambiar después.' : 'Ahora mismo no llevas ningún vehículo. Elige uno para registrar repostajes, taller o mantenimiento.'}</p>
-    ${eligiendo && miVeh() ? `<button type="button" class="veh-atras" data-veh-no-cambiar>‹ Seguir con ${esc(vehs[miVeh()].modelo)} · ${esc(vehs[miVeh()].matricula)}</button>` : ''}
+  if (!ofi()) return `<h2 class="veh-tit">¿Qué vehículo llevas hoy?</h2><p class="veh-sub">${entrada ? 'Elígelo antes de entrar. Se puede cambiar después en Vehículos.' : miVeh() ? 'Se elige una vez al día y se puede cambiar después.' : sinHoy() ? 'Hoy marcaste que no llevas vehículo. Si te asignan uno, elígelo aquí.' : 'Ahora mismo no llevas ningún vehículo. Elige uno para registrar repostajes, taller o mantenimiento.'}</p>
+    ${eligiendo && miVeh() && !entrada ? `<button type="button" class="veh-atras" data-veh-no-cambiar>‹ Seguir con ${esc(vehs[miVeh()].modelo)} · ${esc(vehs[miVeh()].matricula)}</button>` : ''}
     <div class="veh-q"><input class="field" id="veh-q" type="text" enterkeyhint="search" placeholder="Buscar por modelo o matrícula" autocomplete="off" value="${esc(q)}" aria-label="Buscar vehículo">
     <button type="button" class="veh-q-x" data-veh-borrar aria-label="Borrar búsqueda" ${q ? '' : 'hidden'}>✕</button></div>
-    <div id="veh-lista" class="veh-lista"></div>`;
+    <div id="veh-lista" class="veh-lista"></div>
+    ${entrada ? '<button type="button" class="veh-fila veh-sinveh" data-veh-sin>Hoy no llevo vehículo</button>' : ''}`;
   return `<div class="veh-cab"><h2 class="veh-tit">Vehículos</h2><span class="small" id="veh-n"></span></div>
     <div class="veh-q"><input class="field" id="veh-q" type="text" enterkeyhint="search" placeholder="Buscar por modelo o matrícula" autocomplete="off" value="${esc(q)}" aria-label="Buscar vehículo">
     <button type="button" class="veh-q-x" data-veh-borrar aria-label="Borrar búsqueda" ${q ? '' : 'hidden'}>✕</button></div>
@@ -158,7 +186,10 @@ function pintarLista() {
   const n = document.getElementById('veh-n'); if (n) n.textContent = t ? `${r.length} de ${todos.length}` : `${todos.length} vehículo${todos.length === 1 ? '' : 's'}`;
   const x = document.querySelector('[data-veh-borrar]'); if (x) x.hidden = !q;
   if (!todos.length) { box.innerHTML = '<div class="empty"><p>Todavía no hay vehículos. Añádelos en Oficina → Vehículos.</p></div>'; return; }
-  box.innerHTML = r.length ? r.map(v => { const qn = quienLleva(v.id); return `<button type="button" class="veh-fila" ${ofi() ? 'data-veh-sel' : 'data-veh-elegir'}="${esc(v.id)}"><span><b>${esc(v.modelo)} · ${esc(v.matricula)}</b>${qn.length ? `<small class="veh-lleva">🔑 Hoy: ${esc(qn.join(', '))}</small>` : ''}</span><span class="car">›</span></button>`; }).join('')
+  box.innerHTML = r.length ? r.map(v => { const qn = quienLleva(v.id), conf = !ofi() && tomar === v.id;
+    return `<button type="button" class="veh-fila" ${ofi() ? 'data-veh-sel' : 'data-veh-elegir'}="${esc(v.id)}"><span><b>${esc(v.modelo)} · ${esc(v.matricula)}</b>${qn.length ? `<small class="veh-lleva">🔑 Hoy: ${esc(qn.join(', '))}</small>` : ''}</span><span class="car">›</span></button>`
+      + (conf ? `<div class="veh-tomar" role="alert"><p>Este vehículo lo lleva hoy <b>${esc(qn.join(', '))}</b>. ¿Te lo quedas tú? Si dices que sí, a ${esc(qn.join(', '))} se le quita.</p>
+        <div class="veh-dos"><button type="button" class="btn" data-veh-elegir="${esc(v.id)}">Sí, me lo quedo</button><button type="button" class="btn ghost" data-veh-no-tomar>Cancelar</button></div></div>` : ''); }).join('')
     : `<div class="empty"><p>No hay ningún vehículo con «${esc(q)}».</p></div>`;
 }
 function pVeh(v) {
@@ -638,13 +669,15 @@ function pSal(v) {
 
 /* ================= eventos ================= */
 function clic(e) {
-  const t = e.target.closest('[data-veh-sel],[data-veh-ir],[data-veh-pronto],[data-veh-borrar],[data-veh-quitar],[data-veh-guardar],[data-veh-revisar],[data-veh-cargar],[data-veh-cancelar],[data-veh-anadir],[data-veh-editar],[data-veh-ed-ok],[data-veh-ed-no],[data-veh-activo],[data-veh-man],[data-veh-man-quitar],[data-veh-man-guardar],[data-veh-ficha],[data-veh-pdf],[data-veh-tal-sig],[data-veh-tal-paso],[data-veh-tal-quitar],[data-veh-tal-guardar],[data-veh-hoja-cerrar],[data-veh-hoja-imprimir],[data-veh-sal],[data-veh-sal-guardar],[data-veh-sal-quitar],[data-veh-firma-borrar],[data-veh-elegir],[data-veh-cambiar],[data-veh-no-cambiar],[data-veh-soltar]');
+  const t = e.target.closest('[data-veh-sel],[data-veh-ir],[data-veh-pronto],[data-veh-borrar],[data-veh-quitar],[data-veh-guardar],[data-veh-revisar],[data-veh-cargar],[data-veh-cancelar],[data-veh-anadir],[data-veh-editar],[data-veh-ed-ok],[data-veh-ed-no],[data-veh-activo],[data-veh-man],[data-veh-man-quitar],[data-veh-man-guardar],[data-veh-ficha],[data-veh-pdf],[data-veh-tal-sig],[data-veh-tal-paso],[data-veh-tal-quitar],[data-veh-tal-guardar],[data-veh-hoja-cerrar],[data-veh-hoja-imprimir],[data-veh-sal],[data-veh-sal-guardar],[data-veh-sal-quitar],[data-veh-firma-borrar],[data-veh-elegir],[data-veh-cambiar],[data-veh-no-cambiar],[data-veh-soltar],[data-veh-sin],[data-veh-no-tomar]');
   if (!t) return;
   const d = t.dataset;
   if (d.vehSel) { sel = d.vehSel; suscribirRegistros(sel); pant = 'veh'; pintar(); scrollTo(0, 0); return; }
   if ('vehSoltar' in d) { if (!soltando) { soltando = true; pintar(); return; } soltarVeh(); return; }
   if (soltando) { soltando = false; }
   if (d.vehElegir) { elegirVeh(d.vehElegir); return; }
+  if ('vehNoTomar' in d) { tomar = null; pintarLista(); return; }
+  if ('vehSin' in d) { sinVehiculo(); return; }
   if ('vehCambiar' in d) { eligiendo = true; q = ''; pant = 'lista'; pintar(); scrollTo(0, 0); return; }
   if ('vehNoCambiar' in d) { eligiendo = false; pant = 'veh'; pintar(); scrollTo(0, 0); return; }
   if (d.vehSal) { abrirSal(d.vehSal); pintar(); scrollTo(0, 0); return; }

@@ -3,7 +3,6 @@ import {
   onAuthStateChanged, signInWithEmailAndPassword, signOut, borrarDatosDemo,
 } from './fb.js?v=29'; // OJO: albaran.js importa esta misma versión
 import { pdfLines, tipoDePdf, parseProveedores, parseDiario, cruzar, keyOf } from './parser.js?v=12';
-import { USUARIOS_DEMO } from './demo/usuarios.js?v=4';
 
 /* ================= utilidades ================= */
 const $ = s => document.querySelector(s);
@@ -67,7 +66,7 @@ let veh = null, vehCargando = null;
 function conVehiculos(fn) {
   if (!yo) return;
   if (veh) { fn(veh); return; }
-  if (!vehCargando) vehCargando = import('./vehiculos.js?v=14').then(m => { m.initVehiculos({ firma, toast: t => toast(t), hoy, esOficina: () => esOficina() }); veh = m; return m; })
+  if (!vehCargando) vehCargando = import('./vehiculos.js?v=15').then(m => { m.initVehiculos({ firma, toast: t => toast(t), hoy, esOficina: () => esOficina() }); veh = m; return m; })
     .catch(e => { console.error('vehiculos.js', e); vehCargando = null; toast('No se pudo abrir Vehículos'); });
   vehCargando.then(m => m && fn(m));
 }
@@ -152,8 +151,18 @@ function errConexion(e) { console.error(e); toast('No se pudo conectar con la ba
 
 /* ================= vistas ================= */
 const VISTAS = ['login', 'recogida', 'clientes', 'reparto', 'traspasos', 'resumen', 'envios', 'oficina', 'vehiculos', 'almacen'];
+// Entrada con vehículo: tras el PIN, el chófer sin vehículo hoy (y sin «Hoy no llevo vehículo») pasa por
+// «¿Qué vehículo llevas hoy?» antes de ver la app. Se comprueba una vez por sesión.
+let pideVeh = false, vehRevisado = null;
+function revisarEntradaVeh() {
+  if (!yo || !esChofer() || vehRevisado === yo.uid) return;
+  const uid = vehRevisado = yo.uid;
+  conVehiculos(m => m.comprobarEntrada(nec => { if (nec && yo && yo.uid === uid && esChofer()) { pideVeh = true; route(); } }));
+}
+function finEntradaVeh() { pideVeh = false; location.hash = '#recogida'; route(); }
 function vista() {
   if (!yo) return 'login';
+  if (pideVeh) return 'vehiculos';
   let v = (location.hash || '#recogida').slice(1);
   if (v === 'cargar') v = 'oficina';
   if (v === 'oficina' && !esOficina()) v = 'recogida';
@@ -179,14 +188,14 @@ $('#tabs-der').addEventListener('click', () => $('#tabs').scrollBy({ left: $('#t
 function route() {
   const v = vista();
   VISTAS.forEach(n => { $('#v-' + n).hidden = n !== v; const t = $('#t-' + n); if (t) { if (n === v) t.setAttribute('aria-current', 'page'); else t.removeAttribute('aria-current'); } });
-  $('#tabs').hidden = !yo; $('#t-oficina').hidden = !esOficina(); $('#t-envios').hidden = !esChofer(); $('#t-vehiculos').hidden = !yo; $('#t-almacen').hidden = !verAlmacen();
+  $('#tabs').hidden = !yo || pideVeh; $('#t-oficina').hidden = !esOficina(); $('#t-envios').hidden = !esChofer(); $('#t-vehiculos').hidden = !yo; $('#t-almacen').hidden = !verAlmacen();
   verTabActiva();
-  $('#bar').hidden = !(v === 'recogida' || v === 'reparto');
+  $('#bar').hidden = pideVeh || !(v === 'recogida' || v === 'reparto');
   if (v === 'resumen') renderResumen();
   if (v === 'traspasos') renderTraspasos();
   if (v === 'clientes') renderClientes();
   if (v === 'oficina') { renderOficina(); renderPedidos(); conVehiculos(m => m.renderAdmin($('#veh-admin'))); }
-  if (v === 'vehiculos') conVehiculos(m => m.renderVista($('#vehiculos')));
+  if (v === 'vehiculos') conVehiculos(m => m.renderVista($('#vehiculos'), pideVeh ? { entrada: finEntradaVeh } : null));
   if (v === 'almacen') conAlmacen(m => m.renderAlmacen($('#almacen')));
   if (v === 'envios') renderEnvios();
   renderStats();
@@ -211,21 +220,13 @@ onSnapshot(collection(db, 'usuarios'), snap => {
 function renderQuien() {
   const lista = Object.entries(usuarios).filter(([, u]) => !u.sinLogin).sort((a, b) => (a[1].orden ?? 9) - (b[1].orden ?? 9));
   $('#quien').innerHTML = lista.length
-    ? lista.map(([uid, u]) => `<button type="button" class="quien-b" data-uid="${esc(uid)}" style="--c:${esc(u.color || '#5b6876')}"><i></i><span>${esc(u.nombre)}</span><small>${u.rol === 'oficina' ? 'Oficina' + (DEMO && u.pinDemo ? ' · PIN ' + esc(u.pinDemo) : '') : 'Chófer · sin PIN'}</small></button>`).join('')
+    ? lista.map(([uid, u]) => `<button type="button" class="quien-b" data-uid="${esc(uid)}" style="--c:${esc(u.color || '#5b6876')}"><i></i><span>${esc(u.nombre)}</span><small>${u.rol === 'oficina' ? 'Oficina' : 'Chófer'}${DEMO && u.pinDemo ? ' · PIN ' + esc(u.pinDemo) : ''}</small></button>`).join('')
     : '<p class="small">Todavía no hay usuarios creados.</p>';
 }
-// Chóferes: entran tocando su nombre, sin escribir PIN (la app usa el suyo por dentro).
-// Oficina (Don Antonio, Yulissa): siempre pide PIN.
-const pinDirecto = uid => { const u = USUARIOS_DEMO.find(x => x.uid === uid); return u && u.rol === 'chofer' && !u.sinLogin ? u.pin : null; };
+// Todos entran con su PIN (desde el 03/12/2026 también los chóferes, con el PIN que ya tenían).
+// Después, el chófer que hoy no lleva vehículo elige uno antes de entrar (ver «entrada con vehículo»).
 $('#quien').addEventListener('click', async e => {
   const b = e.target.closest('[data-uid]'); if (!b || b.disabled) return;
-  const pd = pinDirecto(b.dataset.uid), u = usuarios[b.dataset.uid];
-  if (pd && u && u.rol === 'chofer') {
-    b.disabled = true; const sm = b.querySelector('small'), antes = sm.textContent; sm.textContent = 'Entrando…';
-    try { await signInWithEmailAndPassword(auth, u.email, pd); }
-    catch (x) { console.error(x); toast(x.code === 'auth/too-many-requests' ? 'Demasiados intentos. Espera unos minutos.' : 'No se pudo entrar. Revisa la conexión.'); }
-    b.disabled = false; sm.textContent = antes; return;
-  }
   elegido = b.dataset.uid; $('#pin-nombre').textContent = nombreDe(elegido);
   $('#pin-form').hidden = false; $('#quien').hidden = true; $('#pin-err').hidden = true; $('#pin').value = ''; $('#pin').focus();
 });
@@ -264,6 +265,7 @@ function resolverYo() {
   const clave = yo ? `${yo.uid}|${yo.rol}|${!!yo.dev}` : null;
   if (antes === yoUid && clave !== yoClave) route();
   yoClave = clave;
+  if (!yo) { pideVeh = false; vehRevisado = null; } else revisarEntradaVeh();
 }
 document.addEventListener('click', e => { if (e.target.id === 'salir') signOut(auth); });
 function syncSeg() {
