@@ -94,23 +94,21 @@ service cloud.firestore {
       }
 
       // Entregas confirmadas al cliente, una por nº de cliente.
-      // Las ven quienes entran. Confirma (crea) el chófer que lleva ese cliente o la oficina, a su nombre,
-      // con la firma del cliente (obligatoria). Solo oficina corrige o deshace (deshacer = estado 'deshecha',
-      // no se borra). Tras deshacerla, el chófer del cliente puede volver a confirmarla.
+      // Las ven quienes entran. Desde el 03/12/2026 confirma (crea) cualquier chófer u oficina, a su nombre
+      // (uid = quien confirma; queda guardado para control), con la firma del cliente (obligatoria). Solo oficina
+      // corrige o deshace (deshacer = estado 'deshecha', no se borra). Tras deshacerla, cualquiera puede volver a confirmarla.
       match /entregas/{n} {
         allow read: if conSesion();
         allow create: if conSesion()
           && exists(/databases/$(database)/documents/dias/$(fecha))
           && request.resource.data.uid == request.auth.uid
-          && request.resource.data.firma is string && request.resource.data.firma.size() > 0 && request.resource.data.firma.size() < 400000
-          && (esOficina() || esSuCliente(fecha, n));
+          && request.resource.data.firma is string && request.resource.data.firma.size() > 0 && request.resource.data.firma.size() < 400000;
         allow update: if conSesion()
           && exists(/databases/$(database)/documents/dias/$(fecha))
           && (esOficina()
             || (resource.data.estado == 'deshecha' && request.resource.data.estado == 'entregada'
               && request.resource.data.uid == request.auth.uid
-              && request.resource.data.firma is string && request.resource.data.firma.size() > 0 && request.resource.data.firma.size() < 400000
-              && esSuCliente(fecha, n)));
+              && request.resource.data.firma is string && request.resource.data.firma.size() > 0 && request.resource.data.firma.size() < 400000));
         allow delete: if false;
       }
 
