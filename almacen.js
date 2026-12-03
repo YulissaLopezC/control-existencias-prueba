@@ -5,6 +5,10 @@
 //   Pendientes agrupados por proveedor → ficha del pedido con checklist de recepción
 //   (pedida / recibida, Correcto / No correcto, incidencia), fotos de la recepción y
 //   «Validar como realizado» (queda Terminado y bloqueado) → informe de entrada (hoja/PDF).
+//   Registro de entrada de mercancía (sustituye la hoja de papel «Registro de entrada mercancía
+//   Jaime Llorca»): en cada recepción, nº de albarán, temperatura de recepción, control de etiquetado
+//   y estado, incidencias y dos firmas con el dedo (Freiremar y Viña), guardado en el campo «rec».
+//   Almacén → «Registro de entradas» lista una fila por entrada validada y la imprime con la forma de la hoja.
 // - Salidas (fase 2): elegir almacén (TU = almacén propio) y fecha; los artículos se cargan de la lista
 //   del día que salen de ese almacén (y se pueden añadir a mano). Por artículo: fotos de caja y etiqueta,
 //   lote, tipo y fecha (a mano), cantidad y «Revisar». Guardar con nº del día (TU-001) → informe de salida.
@@ -18,6 +22,7 @@ import { abrirHoja } from './hoja.js?v=2';
 const SCRIPT_URL = 'https://script.google.com/macros/s/AKfycbwVvZly3YpUWv5W-vFE8PZT1y0Pf2zZhLpNcDmPLLlMcg0gnNpzDDE_ln-dB0tuGQA/exec';
 const LADO_MAX = 1600, CALIDAD = 0.72, MAX_FOTOS = 10, MAX_PDF = 8 * 1024 * 1024;
 const ALMACEN = 'TU';
+const NOMBRE_REGISTRO = 'JAIME LLORCA';   // título de la hoja de registro (como la de papel)
 const ZONA = 'Atlantic/Canary';
 
 let ctx = null;                  // de app.js: firma(), toast(t), hoy(), fechas(), productosDe(fecha)
@@ -25,7 +30,8 @@ let peds = {}, unsub = null, err = false;
 let pant = 'menu', sel = null, abiertos = new Set();
 const nuevoVacio = () => ({ prov: '', num: '', fecha: '', modo: 'pegar', texto: '', prev: null, manual: [], md: '', mq: '', mu: 'uds', pdf: null, error: '', enviando: false });
 let nv = nuevoVacio();
-let fichaErr = '', subiendo = false, borrar = false, guardarT = null;
+let fichaErr = '', subiendo = false, borrar = false, guardarT = null, guardarRT = null;
+let regMes = '', regProv = '';   // filtros del Registro de entradas
 let el = null;
 
 const esc = s => String(s ?? '').replace(/[&<>"']/g, c => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' }[c]));
@@ -61,7 +67,7 @@ function suscribir() {
 }
 export function reiniciarAlmacen() {
   if (unsub) { unsub(); unsub = null; }
-  peds = {}; err = false; pant = 'menu'; sel = null; abiertos = new Set(); limpiarNuevo(); fichaErr = ''; borrar = false;
+  peds = {}; err = false; pant = 'menu'; sel = null; abiertos = new Set(); limpiarNuevo(); fichaErr = ''; borrar = false; recLocal = {};
   if (unsubS) { unsubS(); unsubS = null; }
   sals = {}; errS = false; sSel = null; sIdx = null; sErr = ''; sConf = false; sBorrar = false; sMano = { d: '', q: '' }; sF = null;
 }
@@ -77,10 +83,10 @@ function pintar() {
   if (err) { el.innerHTML = '<div class="empty"><p>No se pudieron leer los pedidos de almacén. Revisa que estén publicadas las reglas de Firebase.</p></div>'; return; }
   if (pant === 'nuevo' && !ofi()) pant = 'ent';
   el.innerHTML = '<p class="veh-maq">Maqueta · en pruebas</p>' +
-    (pant === 'menu' ? pMenu() : pant === 'ent' ? pEnt() : pant === 'nuevo' ? pNuevo()
+    (pant === 'menu' ? pMenu() : pant === 'ent' ? pEnt() : pant === 'nuevo' ? pNuevo() : pant === 'reg' ? pReg()
       : pant === 'sal' ? pSal() : pant === 'sart' ? pSalArt() : pant === 'sver' ? pSalVer()
       : peds[sel] ? pFicha(peds[sel]) : `${atras('ent', 'Entradas')}<div class="empty"><p>Cargando el pedido…</p></div>`);
-  if (pant === 'ped') cargarMiniaturas();
+  if (pant === 'ped') { cargarMiniaturas(); montarFirmasRec(); }
   if (pant === 'sal' || pant === 'sart' || pant === 'sver') cargarMinisSal();
 }
 const pendientes = () => Object.values(peds).filter(p => !terminado(p));
@@ -93,6 +99,7 @@ function pMenu() {
     <div class="veh-acc">
       <button type="button" class="veh-big alm-ent" data-alm-ir="ent"><span class="veh-ico">📥</span>Entradas${n ? `<small>${n} pendiente${n === 1 ? '' : 's'}</small>` : ''}</button>
       <button type="button" class="veh-big alm-sal" data-alm-sal-ir><span class="veh-ico">📤</span>Salidas${g ? `<small>Hoy: ${g} guardada${g === 1 ? '' : 's'}</small>` : ''}</button>
+      <button type="button" class="veh-big alm-reg" data-alm-ir="reg"><span class="veh-ico">🗂️</span>Registro de entradas<small>${entradasReg().length} entrada${entradasReg().length === 1 ? '' : 's'} · la hoja para imprimir</small></button>
     </div>
     ${deHoy.length ? `<div class="card alm-hoy"><span class="veh-sec">Salidas de hoy · ${esc(fmtFecha(hoy))}</span>
       ${deHoy.map(s => `<button type="button" class="alm-ped" data-alm-sal="${esc(s.id)}"><span><b>${esc(s.num)}</b> <small>· Almacén ${esc(s.g)} · ${guardada(s) ? `${(s.arts || []).length} art.` : `${conFoto(s)} de ${(s.arts || []).length} con foto`}</small></span>${chipSal(s)}<span class="car">›</span></button>`).join('')}</div>` : ''}`;
@@ -171,8 +178,10 @@ function pFicha(p) {
     <div class="veh-dos alm-acc"><button type="button" class="btn ghost" data-alm-verpdf>📄 Ver PDF</button>
       ${t ? '<button type="button" class="btn ghost" disabled>📷 Hacer foto</button>' : `<label class="btn ghost alm-foto-btn">${subiendo ? 'Subiendo…' : `📷 Hacer foto${fotos.length ? ` (${fotos.length})` : ''}`}<input type="file" accept="image/*" capture="environment" id="alm-foto" hidden ${subiendo ? 'disabled' : ''}></label>`}</div>
     ${fotos.length ? `<div class="veh-miniaturas veh-fotos alm-fotos">${fotos.map((f, i) => `<button type="button" class="veh-mini-foto" data-foto="${esc(f.id)}" data-foto-tit="Recepción ${i + 1} · ${esc(p.num)}" data-mini="${esc(f.id)}"><span>Recepción ${i + 1}</span></button>`).join('')}</div>` : ''}
+    ${cardDatosRec(p)}
     <span class="veh-sec" style="margin-top:12px">Checklist de recepción · ${hechas} de ${arts.length}</span>
     <ul class="alm-lista">${items}</ul>
+    ${cardControlRec(p)}
     <p class="veh-err" ${fichaErr ? '' : 'hidden'}>${esc(fichaErr)}</p>
     ${t ? `<div class="card alm-ok"><b>✓ Terminado</b><span>Validado por ${esc(p.validado && p.validado.nombre || '')} · ${esc(cuando(p.validado && p.validado.ts))}</span></div>
       <button type="button" class="btn veh-verde alm-ancho" data-alm-informe>📄 Ver informe de entrada</button>`
@@ -269,14 +278,135 @@ function checkDe(p) {
 async function validar(p) {
   const ch = checkDe(p), arts = p.arts || [];
   const sin = ch.findIndex(c => !c.e), sinInc = ch.findIndex(c => c.e === 'No correcto' && !String(c.inc || '').trim());
-  fichaErr = sin >= 0 ? `Marca Correcto o No correcto en «${arts[sin].d}».` : sinInc >= 0 ? `Describe la incidencia de «${arts[sinInc].d}».` : '';
+  const R = recDe(p), temp = numero(R.temp);
+  fichaErr = !String(R.alb || '').trim() ? 'Escribe el nº de albarán.'
+    : !String(R.temp || '').trim() || !Number.isFinite(temp) || temp < -40 || temp > 40 ? 'Escribe la temperatura de recepción en °C (por ejemplo 4 o -18).'
+    : sin >= 0 ? `Marca Correcto o No correcto en «${arts[sin].d}».` : sinInc >= 0 ? `Describe la incidencia de «${arts[sinInc].d}».`
+    : !R.etq ? 'Indica el control de etiquetado y estado de la mercancía.'
+    : R.etq === 'No correcto' && !String(R.inc || '').trim() ? 'Escribe la incidencia del etiquetado o estado de la mercancía.'
+    : !String(R.n1 || '').trim() || !R.f1 ? 'Falta el nombre y la firma de quien recibe por Freiremar.'
+    : !String(R.n2 || '').trim() || !R.f2 ? 'Falta el nombre y la firma por Viña.' : '';
   if (fichaErr) { pintar(); return; }
-  clearTimeout(guardarT);
-  const cambios = { check: ch.map(c => ({ r: Number(c.r), e: c.e, inc: c.e === 'No correcto' ? String(c.inc || '').trim() : '' })), estado: 'terminado', validado: ctx.firma() };
+  clearTimeout(guardarT); clearTimeout(guardarRT);
+  const rec = { alb: String(R.alb).trim(), temp, etq: R.etq, inc: String(R.inc || '').trim(), n1: String(R.n1).trim(), f1: R.f1, n2: String(R.n2).trim(), f2: R.f2 };
+  const cambios = { check: ch.map(c => ({ r: Number(c.r), e: c.e, inc: c.e === 'No correcto' ? String(c.inc || '').trim() : '' })), rec, estado: 'terminado', validado: ctx.firma() };
   try {
     await setDoc(doc(db, 'almacen_pedidos', p.id), cambios, { merge: true });
+    delete recLocal[p.id];
     ctx.toast('Recepción validada'); abrirInforme({ ...p, ...cambios });
   } catch (e) { console.error(e); fichaErr = msgError(e); pintar(); }
+}
+
+/* ================= registro de entrada (hoja «Registro de entrada mercancía») ================= */
+// rec: { alb, temp, etq: 'Correcto' | 'No correcto', inc, n1, f1, n2, f2 } (f1/f2: firmas PNG en texto)
+// Lo que se va escribiendo se guarda también aquí: cuando llega una actualización de la base (por ejemplo
+// al guardar el checklist) el pedido se reemplaza, y sin esto se perdería lo escrito que aún no se ha guardado.
+let recLocal = {};
+function recDe(p) {
+  if (!recLocal[p.id]) recLocal[p.id] = { alb: '', temp: '', etq: '', inc: '', n1: '', f1: null, n2: ctx.firma().nombre || '', f2: null, ...(p.rec || {}) };
+  p.rec = recLocal[p.id];
+  return p.rec;
+}
+function guardarRec(p, ya) {
+  clearTimeout(guardarRT);
+  const rec = { ...p.rec };
+  guardarRT = setTimeout(() => setDoc(doc(db, 'almacen_pedidos', p.id), { rec }, { merge: true }).catch(e => { console.error(e); fichaErr = msgError(e); pintar(); }), ya ? 0 : 500);
+}
+const fmtTemp = t => `${String(t).replace('.', ',')} °C`;
+function cardDatosRec(p) {
+  const t = terminado(p), R = t ? (p.rec || {}) : recDe(p);
+  if (t && !p.rec) return '';
+  return `<div class="card veh-form alm-rec-card"><span class="veh-sec">Datos de la entrada</span>
+    <div class="veh-dos"><label><span class="veh-lb">Nº de albarán ${t ? '' : req('Obligatorio')}</span><input class="field" data-alm-rec-k="alb" value="${esc(R.alb || '')}" maxlength="40" autocomplete="off" placeholder="Ej. 26003254" ${t ? 'disabled' : ''}></label>
+      <label><span class="veh-lb">Temperatura (°C) ${t ? '' : req('Obligatorio')}</span><input class="field" data-alm-rec-k="temp" value="${esc(String(R.temp ?? '').replace('.', ','))}" inputmode="decimal" maxlength="6" placeholder="Ej. 4" ${t ? 'disabled' : ''}></label></div>
+  </div>`;
+}
+function cardControlRec(p) {
+  const t = terminado(p);
+  if (t && !p.rec) return '';
+  const R = t ? p.rec : recDe(p);
+  const firma = (n, quien) => t
+    ? `<figure><img src="${esc(R['f' + n] || '')}" alt="Firma ${quien}"><figcaption>${quien}: ${esc(R['n' + n] || '')}</figcaption></figure>`
+    : `<label><span class="veh-lb">${n === 1 ? 'Recibe por Freiremar' : 'Por Viña'} ${req('Obligatorio')}</span><input class="field" data-alm-rec-k="n${n}" value="${esc(R['n' + n] || '')}" maxlength="60" autocomplete="off" placeholder="Nombre"></label>
+       <span class="veh-lb">Firma ${quien} ${req('Obligatorio')}</span>
+       <div class="veh-pad"><canvas id="alm-firma-${n}"></canvas><span id="alm-firma-ph-${n}">Firma aquí con el dedo</span></div>
+       <button type="button" class="veh-atras" data-alm-firma-borrar="${n}">Borrar firma</button>`;
+  return `<div class="card veh-form alm-rec-card"><span class="veh-sec">Control y firmas</span>
+    <span class="veh-lb">Control de etiquetado y estado de la mercancía ${t ? '' : req('Obligatorio')}</span>
+    <div class="veh-seg${R.etq ? ' elegido' : ''}">${[['Correcto', 'bien'], ['No correcto', 'mal']].map(([v, tono]) => `<button type="button" class="${R.etq === v ? 'on ' + tono : ''}" aria-pressed="${R.etq === v}" data-alm-etq="${v}" ${t ? 'disabled' : ''}>${R.etq === v ? '✓ ' : ''}${v}</button>`).join('')}</div>
+    <label><span class="veh-lb">Incidencias ${!t && R.etq === 'No correcto' ? req('Obligatorio') : t ? '' : '(opcional)'}</span><textarea class="field veh-nota" data-alm-rec-k="inc" rows="2" maxlength="400" placeholder="Ej. 2 cajas con el etiquetado roto" ${t ? 'disabled' : ''}>${esc(R.inc || '')}</textarea></label>
+    ${t ? `<div class="veh-firmas">${firma(1, 'Freiremar')}${firma(2, 'Viña')}</div>` : `${firma(1, 'Freiremar')}${firma(2, 'Viña')}`}
+  </div>`;
+}
+// Firma con el dedo: se monta cada vez que se pinta la ficha y redibuja la firma ya hecha.
+function montarFirmasRec() {
+  const p = peds[sel]; if (!p || terminado(p)) return;
+  const R = recDe(p);
+  [1, 2].forEach(n => {
+    const cv = document.getElementById('alm-firma-' + n); if (!cv) return;
+    const r = cv.getBoundingClientRect(), dpr = window.devicePixelRatio || 1, x = cv.getContext('2d'), ph = document.getElementById('alm-firma-ph-' + n);
+    cv.width = Math.max(1, r.width * dpr); cv.height = Math.max(1, r.height * dpr);
+    x.setTransform(dpr, 0, 0, dpr, 0, 0); x.lineWidth = 2.6; x.lineCap = 'round'; x.lineJoin = 'round'; x.strokeStyle = '#000';
+    if (R['f' + n]) {
+      ph.hidden = true; const im = new Image();
+      im.onload = () => { const k = Math.min(r.width * .9 / im.width, r.height * .9 / im.height, 1), w = im.width * k, h = im.height * k; x.drawImage(im, (r.width - w) / 2, (r.height - h) / 2, w, h); };
+      im.src = R['f' + n];
+    }
+    let dib = false, hay = false;
+    const pt = e => { const b = cv.getBoundingClientRect(); return [e.clientX - b.left, e.clientY - b.top]; };
+    cv.addEventListener('pointerdown', e => { e.preventDefault(); dib = true; try { cv.setPointerCapture(e.pointerId); } catch (z) { /* */ } const [a, b] = pt(e); x.beginPath(); x.moveTo(a, b); ph.hidden = true; });
+    cv.addEventListener('pointermove', e => { if (!dib) return; const [a, b] = pt(e); x.lineTo(a, b); x.stroke(); hay = true; });
+    const fin = () => { if (!dib) return; dib = false; if (hay) { const q = peds[sel]; if (!q || terminado(q)) return; recDe(q)['f' + n] = recortarFirma(cv); fichaErr = ''; guardarRec(q, true); } };
+    cv.addEventListener('pointerup', fin); cv.addEventListener('pointercancel', fin);
+  });
+}
+function recortarFirma(cv) {
+  const c2 = cv.getContext('2d'), w = cv.width, h = cv.height, px = c2.getImageData(0, 0, w, h).data;
+  let x0 = w, y0 = h, x1 = 0, y1 = 0;
+  for (let y = 0; y < h; y += 2) for (let x = 0; x < w; x += 2) if (px[(y * w + x) * 4 + 3] > 20) { if (x < x0) x0 = x; if (x > x1) x1 = x; if (y < y0) y0 = y; if (y > y1) y1 = y; }
+  if (x1 <= x0 || y1 <= y0) { x0 = 0; y0 = 0; x1 = w; y1 = h; }
+  const m = 6; x0 = Math.max(0, x0 - m); y0 = Math.max(0, y0 - m);
+  const cw = Math.min(w, x1 + m) - x0, ch = Math.min(h, y1 + m) - y0, k = Math.min(1, 500 / cw);
+  const c = document.createElement('canvas'); c.width = Math.round(cw * k); c.height = Math.max(1, Math.round(ch * k));
+  c.getContext('2d').drawImage(cv, x0, y0, cw, ch, 0, 0, c.width, c.height);
+  return c.toDataURL('image/png');
+}
+// Entradas validadas, de la más antigua a la más reciente (como se van escribiendo en la hoja).
+const fechaEnt = p => (p.validado && p.validado.ts) ? new Date(p.validado.ts).toLocaleDateString('en-CA', { timeZone: ZONA }) : (p.fecha || '');
+const entradasReg = () => Object.values(peds).filter(terminado).sort((a, b) => String(a.validado && a.validado.ts || '').localeCompare(String(b.validado && b.validado.ts || '')));
+const filtradasReg = () => entradasReg().filter(p => (!regMes || fechaEnt(p).slice(0, 7) === regMes) && (!regProv || p.prov === regProv));
+const fCorta = f => { const [y, m, d] = String(f).split('-'); return d ? `${d}.${m}.${y.slice(2)}` : f; };
+const MESES = ['enero', 'febrero', 'marzo', 'abril', 'mayo', 'junio', 'julio', 'agosto', 'septiembre', 'octubre', 'noviembre', 'diciembre'];
+const nombreMes = ym => { const [y, m] = ym.split('-'); return `${MESES[Number(m) - 1]} ${y}`; };
+function pReg() {
+  const todas = entradasReg(), lista = filtradasReg();
+  const meses = [...new Set(todas.map(p => fechaEnt(p).slice(0, 7)).filter(Boolean))].sort().reverse();
+  const provs = [...new Set(todas.map(p => p.prov))].sort((a, b) => a.localeCompare(b, 'es'));
+  return `${atras('menu', 'Almacén')}<h2 class="veh-tit">Registro de entradas</h2>
+    <p class="veh-sub">Una fila por cada entrada validada · como la hoja «Registro de entrada mercancía ${esc(NOMBRE_REGISTRO.toLowerCase().replace(/\b\w/g, c => c.toUpperCase()))}»</p>
+    <div class="veh-dos"><select class="field" id="alm-reg-mes" aria-label="Mes"><option value="">Todos los meses</option>${meses.map(m => `<option value="${m}" ${m === regMes ? 'selected' : ''}>${esc(nombreMes(m))}</option>`).join('')}</select>
+      <select class="field" id="alm-reg-prov" aria-label="Proveedor"><option value="">Todos los proveedores</option>${provs.map(v => `<option ${v === regProv ? 'selected' : ''}>${esc(v)}</option>`).join('')}</select></div>
+    <button type="button" class="btn veh-verde alm-ancho" data-alm-reg-imp ${lista.length ? '' : 'disabled'}>🖨️ Imprimir / Guardar PDF (${lista.length})</button>
+    ${lista.length ? `<div class="card alm-reg-lista">${lista.slice().reverse().map(p => { const R = p.rec || {}; return `<button type="button" class="alm-ped" data-alm-ped="${esc(p.id)}"><span><b>${esc(fCorta(fechaEnt(p)))} · ${esc(p.prov)}</b><small>Albarán ${esc(R.alb || '—')} · ${R.temp != null && R.temp !== '' ? esc(fmtTemp(R.temp)) : 'sin temperatura'}</small></span>${R.etq === 'No correcto' ? '<span class="alm-est ab" style="background:var(--bad-bg);color:var(--bad)">Incidencia</span>' : R.etq ? '<span class="alm-est te">Correcto</span>' : '<span class="alm-est">Sin datos</span>'}<span class="car">›</span></button>`; }).join('')}</div>`
+      : '<div class="empty"><p>No hay entradas validadas en este periodo.</p></div>'}`;
+}
+function imprimirRegistro() {
+  const lista = filtradasReg();
+  const inc = [];
+  lista.forEach(p => { const R = p.rec || {}; const t = [R.inc, ...(p.check || []).map((c, i) => c && c.inc ? `${(p.arts[i] || {}).d}: ${c.inc}` : '')].filter(Boolean); if (t.length) inc.push(`${fCorta(fechaEnt(p))} · ${p.prov} · ${R.alb || p.num}: ${t.join('; ')}`); });
+  const vac = Math.max(0, 16 - lista.length);
+  const periodo = [regMes ? nombreMes(regMes) : '', regProv].filter(Boolean).join(' · ');
+  const html = `<style>#veh-print .reg-t{width:100%;border-collapse:collapse;table-layout:fixed;font:9pt/1.25 Arial,Helvetica,sans-serif;color:#000}#veh-print .reg-t td,#veh-print .reg-t th{width:auto;font-family:Arial,Helvetica,sans-serif;text-transform:none;letter-spacing:0;overflow-wrap:break-word;word-break:normal;hyphens:auto;background:none;color:#000;font-size:9pt;font-weight:normal;border:1px solid #000;padding:3px 4px;vertical-align:middle}
+    #veh-print .reg-t th{font-size:7pt;text-align:center;font-weight:bold;hyphens:none}#veh-print .reg-t .c{text-align:center}#veh-print .reg-t img{display:block;margin:auto;height:24px;max-width:100%;object-fit:contain;border:0;width:auto}
+    #veh-print .reg-t .v td{height:24px}#veh-print .reg-cab{width:100%;border-collapse:collapse;font:bold 9pt Arial,Helvetica,sans-serif;color:#000}#veh-print .reg-cab td{width:auto;font-family:Arial,Helvetica,sans-serif;text-transform:none;letter-spacing:0;color:#000;font-weight:bold;border:1px solid #000;padding:6px}
+    #veh-print .reg-inc{border:1px solid #000;border-top:0;padding:5px 6px;min-height:40px;font:9pt Arial,Helvetica,sans-serif;color:#000}</style>
+    <table class="reg-cab"><tr><td style="width:30%">DISTRIBUCIONES ANTONIO VIÑA MEDINA</td><td><div style="font-size:13pt;text-align:center">REGISTRO DE ENTRADA MERCANCÍA ${esc(NOMBRE_REGISTRO)}</div><div style="font-weight:normal;margin-top:3px">Frecuencia: Cada entrada${periodo ? ' · ' + esc(periodo) : ''}</div></td></tr></table>
+    <table class="reg-t"><colgroup><col style="width:11%"><col style="width:18%"><col style="width:14%"><col style="width:11%"><col style="width:16%"><col style="width:14%"><col style="width:16%"></colgroup><tr><th>FECHA</th><th>PROVEEDOR</th><th>ALBARÁN</th><th>TEMPERATURA RECEPCIÓN (FREIREMAR)</th><th>FIRMA FREIREMAR</th><th>CONTROL ETIQUETADO Y ESTADO MERCANCÍA</th><th>FIRMA VIÑA</th></tr>
+    ${lista.map(p => { const R = p.rec || {}; return `<tr><td>${esc(fCorta(fechaEnt(p)))}</td><td>${esc(p.prov)}</td><td>${esc(R.alb || '')}</td><td class="c">${R.temp != null && R.temp !== '' ? esc(String(R.temp).replace('.', ',')) + '°' : ''}</td>
+      <td>${R.f1 ? `<img src="${esc(R.f1)}" alt="">` : ''}</td><td class="c">${R.etq === 'No correcto' ? '✗ No correcto' : R.etq ? '✓ Correcto' : ''}</td><td>${R.f2 ? `<img src="${esc(R.f2)}" alt="">` : ''}</td></tr>`; }).join('')}
+    ${Array.from({ length: vac }, () => '<tr class="v"><td></td><td></td><td></td><td></td><td></td><td></td><td></td></tr>').join('')}</table>
+    <div class="reg-inc"><b>INCIDENCIAS:</b> ${inc.map(esc).join('<br>')}</div>`;
+  abrirHoja({ titulo: 'Registro de entradas', html });
 }
 
 /* ================= hojas (pedido e informe de entrada) ================= */
@@ -293,13 +423,16 @@ async function htmlInforme(p) {
   return `${cabHoja(`Informe de entrada · ${terminado(p) ? 'Terminado' : 'Abierto'}`, p)}
     <h1>${esc(p.prov)} · Pedido ${esc(p.num)}</h1>
     <table><tr><th>Proveedor</th><td>${esc(p.prov)}</td></tr><tr><th>Fecha del pedido</th><td>${esc(fmtFecha(p.fecha))}</td></tr>
-      <tr><th>Validado por</th><td>${esc(p.validado && p.validado.nombre || '—')} · ${esc(cuando(p.validado && p.validado.ts))}</td></tr></table>
+      <tr><th>Validado por</th><td>${esc(p.validado && p.validado.nombre || '—')} · ${esc(cuando(p.validado && p.validado.ts))}</td></tr>
+      ${p.rec ? `<tr><th>Nº de albarán</th><td>${esc(p.rec.alb || '—')}</td></tr><tr><th>Temperatura de recepción</th><td>${p.rec.temp != null && p.rec.temp !== '' ? esc(fmtTemp(p.rec.temp)) : '—'}</td></tr>
+      <tr><th>Etiquetado y estado</th><td style="color:${p.rec.etq === 'No correcto' ? '#b3261e' : '#1e7b4f'}">${esc(p.rec.etq || '—')}</td></tr>${p.rec.inc ? `<tr><th>Incidencias</th><td>${esc(p.rec.inc)}</td></tr>` : ''}` : ''}</table>
     <h2>Checklist realizado</h2>
     <table class="vp-check"><tr><th>Artículo</th><td><b>Pedida</b></td><td><b>Recibida</b></td><td><b>Estado</b></td></tr>
       ${(p.arts || []).map((a, i) => { const c = ch[i] || {}; const mal = c.e === 'No correcto';
         return `<tr><th>${esc(a.d)}</th><td>${fmtQ(a.q)} ${esc(a.u)}</td><td>${fmtQ(c.r ?? a.q)}</td><td style="color:${mal ? '#b3261e' : '#1e7b4f'}">${esc(c.e || '—')}${mal && c.inc ? ' · ' + esc(c.inc) : ''}</td></tr>`; }).join('')}</table>
     ${docs.length ? `<h2>Documentos e imágenes</h2><div class="vp-fotos">${docs.map(([t], i) => urls[i] ? `<figure><img src="${urls[i]}" alt=""><figcaption>${esc(t)}</figcaption></figure>` : `<figure class="vp-sin"><figcaption>${esc(t)} (no se pudo cargar)</figcaption></figure>`).join('')}</div>` : ''}
     ${p.pdf && p.pdf.mime === 'application/pdf' ? '<p>Se adjuntó el PDF del pedido original (se abre desde «Ver PDF» en la app).</p>' : ''}
+    ${p.rec && (p.rec.f1 || p.rec.f2) ? `<div class="vp-firmas vp-firmas-img">${[[p.rec.f1, `Freiremar: ${p.rec.n1 || ''}`], [p.rec.f2, `Viña: ${p.rec.n2 || ''}`]].map(([img, t]) => `<div>${img ? `<img src="${esc(img)}" alt="">` : ''}<span>${esc(t)}</span></div>`).join('')}</div>` : ''}
     <p class="vp-pie">Pedido creado por ${esc(p.alta && p.alta.nombre || '')} · ${esc(cuando(p.alta && p.alta.ts))}</p>`;
 }
 function abrirInforme(p) { abrirHoja({ titulo: 'Informe de entrada', html: htmlInforme(p) }); }
@@ -315,7 +448,7 @@ function verPdf(p) {
 /* ================= eventos ================= */
 function clic(e) {
   if (clicSal(e)) return;
-  const t = e.target.closest('[data-alm-ir],[data-alm-prov],[data-alm-ped],[data-alm-modo],[data-alm-revisar],[data-alm-add-art],[data-alm-quitar-art],[data-alm-quitar-pdf],[data-alm-crear],[data-alm-est],[data-alm-validar],[data-alm-informe],[data-alm-verpdf],[data-alm-borrar]');
+  const t = e.target.closest('[data-alm-ir],[data-alm-prov],[data-alm-ped],[data-alm-modo],[data-alm-revisar],[data-alm-add-art],[data-alm-quitar-art],[data-alm-quitar-pdf],[data-alm-crear],[data-alm-est],[data-alm-validar],[data-alm-informe],[data-alm-verpdf],[data-alm-borrar],[data-alm-etq],[data-alm-firma-borrar],[data-alm-reg-imp]');
   if (!t || !el || !el.contains(t)) return;
   const d = t.dataset, p = peds[sel];
   if (d.almIr) { if (pant === 'nuevo' && d.almIr !== 'nuevo') limpiarNuevo(); if (d.almIr === 'nuevo') { limpiarNuevo(); nv.fecha = ctx.hoy(); } pant = d.almIr; fichaErr = ''; borrar = false; pintar(); scrollTo(0, 0); return; }
@@ -332,7 +465,10 @@ function clic(e) {
   if (d.almQuitarArt) { nv.manual.splice(Number(d.almQuitarArt), 1); pintar(); return; }
   if ('almQuitarPdf' in d) { if (nv.pdf) URL.revokeObjectURL(nv.pdf.url); nv.pdf = null; pintar(); return; }
   if ('almCrear' in d) { crearPedido(); return; }
+  if ('almRegImp' in d) { imprimirRegistro(); return; }
   if (!p) return;
+  if (d.almEtq && !terminado(p)) { const R = recDe(p); R.etq = d.almEtq; fichaErr = ''; pintar(); guardarRec(p); return; }
+  if (d.almFirmaBorrar && !terminado(p)) { const R = recDe(p); R['f' + d.almFirmaBorrar] = null; pintar(); guardarRec(p, true); return; }
   if (d.almEst && !terminado(p)) { const ch = checkDe(p), i = Number(d.almEst); ch[i].e = d.v; if (d.v === 'Correcto') ch[i].inc = ''; else if (!ch[i].inc) ch[i].inc = sugerirInc(p, i); fichaErr = ''; pintar(); guardarCheck(p); return; }
   if ('almValidar' in d) { validar(p); return; }
   if ('almInforme' in d) { abrirInforme(p); return; }
@@ -356,6 +492,9 @@ function escribir(e) {
   else if (id === 'alm-md') nv.md = e.target.value;
   else if (id === 'alm-mq') nv.mq = e.target.value;
   else if (id === 'alm-mu') nv.mu = e.target.value;
+  else if (id === 'alm-reg-mes') { regMes = e.target.value; pintar(); }
+  else if (id === 'alm-reg-prov') { regProv = e.target.value; pintar(); }
+  else if (d.almRecK !== undefined) { const p = peds[sel]; if (!p || terminado(p)) return; recDe(p)[d.almRecK] = e.target.value; guardarRec(p); }
   else if (d.almRec !== undefined || d.almInc !== undefined) {
     const p = peds[sel]; if (!p || terminado(p)) return;
     const ch = checkDe(p);

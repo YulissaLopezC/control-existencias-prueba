@@ -141,7 +141,7 @@ let alm = null, almCargando = null;
 function conAlmacen(fn) {
   if (!verAlmacen()) return;
   if (alm) { fn(alm); return; }
-  if (!almCargando) almCargando = import('./almacen.js?v=4').then(m => { m.initAlmacen({ firma, toast: t => toast(t), hoy, esOficina: () => esOficina(),
+  if (!almCargando) almCargando = import('./almacen.js?v=5').then(m => { m.initAlmacen({ firma, toast: t => toast(t), hoy, esOficina: () => esOficina(),
     fechas: () => dias.map(d => d.id), productosDe: f => f === fecha && dia ? dia.productos : ((dias.find(d => d.id === f) || {}).productos || []) }); alm = m; return m; })
     .catch(e => { console.error('almacen.js', e); almCargando = null; toast('No se pudo abrir Almacén'); });
   almCargando.then(m => m && fn(m));
