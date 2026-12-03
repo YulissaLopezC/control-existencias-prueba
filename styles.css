@@ -708,3 +708,7 @@ body.veh-hoja-abierta{overflow:hidden}
 .btn.veh-soltar.seguro{background:var(--bad);color:#fff}
 .cli-prods li .q .pz{display:block;color:var(--muted);font-weight:600}
 .cli-prods li .q .sinpeso{display:block;color:var(--warn);background:var(--warn-bg);border-radius:6px;padding:0 6px;font-weight:700}
+.veh-big.alm-reg{background:#3949ab}
+.alm-rec-card{margin-top:12px}
+.alm-reg-lista{padding:4px 12px;gap:0;margin-top:10px}
+.alm-reg-lista .alm-ped small{display:block}
