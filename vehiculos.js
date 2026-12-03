@@ -14,7 +14,7 @@
 // Vehículos / {matrícula} · {modelo} / Repostaje (acción «vehiculo» del script).
 // Se manda también g por si el script aún no está actualizado (entonces va a la carpeta de albaranes).
 import { db, auth, doc, collection, setDoc, onSnapshot, MODO } from './fb.js?v=29';
-import { urlFoto, guardarEnCache } from './visor.js?v=2'; // fotos dentro de la app (visor, miniaturas y PDF)
+import { urlFoto, guardarEnCache } from './visor.js?v=3'; // fotos dentro de la app (visor, miniaturas y PDF)
 
 const SCRIPT_URL = 'https://script.google.com/macros/s/AKfycbwVvZly3YpUWv5W-vFE8PZT1y0Pf2zZhLpNcDmPLLlMcg0gnNpzDDE_ln-dB0tuGQA/exec';
 const LADO_MAX = 1600, CALIDAD = 0.72;
