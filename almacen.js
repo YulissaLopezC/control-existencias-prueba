@@ -19,7 +19,7 @@
 // Datos: almacen_pedidos/{PROV__NUM} y almacen_salidas/{ALM__FECHA__NNN}.
 // Archivos en Drive: Almacén / Entradas / PROV / NUM y Almacén / Salidas / FECHA / ALM-NNN.
 import { db, auth, doc, collection, setDoc, deleteDoc, onSnapshot, runTransaction, MODO } from './fb.js?v=29';
-import { urlFoto, guardarEnCache, verPdf as verPdfVisor } from './visor.js?v=3';
+import { urlFoto, guardarEnCache, verPdf as verPdfVisor } from './visor.js?v=4';
 import { abrirHoja } from './hoja.js?v=2';
 
 const SCRIPT_URL = 'https://script.google.com/macros/s/AKfycbwVvZly3YpUWv5W-vFE8PZT1y0Pf2zZhLpNcDmPLLlMcg0gnNpzDDE_ln-dB0tuGQA/exec';
@@ -464,7 +464,7 @@ async function htmlInforme(p) {
 function abrirInforme(p) { abrirHoja({ titulo: 'Informe de entrada', html: htmlInforme(p) }); }
 function verPdf(p) {
   if (!p.pdf) { abrirHoja({ titulo: `Pedido ${p.num}`, html: hojaPedido(p) }); return; }
-  if (p.pdf.mime !== 'application/pdf') { import('./visor.js?v=3').then(m => m.verFoto(p.pdf.id, `Pedido ${p.num}`)); return; }
+  if (p.pdf.mime !== 'application/pdf') { import('./visor.js?v=4').then(m => m.verFoto(p.pdf.id, `Pedido ${p.num}`)); return; }
   // PDF: se ve dentro de la app (visor con todas las páginas y «← Volver»), sin abrir otra pestaña.
   verPdfVisor(p.pdf.id, `Pedido ${p.num}`);
 }
