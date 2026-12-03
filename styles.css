@@ -732,3 +732,7 @@ body.veh-hoja-abierta{overflow:hidden}
 .veh-sinveh{justify-content:center;margin-top:10px;border:1.5px dashed var(--muted);background:transparent;color:var(--muted);font-weight:700;min-height:52px}
 .veh-tomar{margin:-2px 0 6px;padding:12px;border:1.5px solid var(--warn);border-radius:10px;background:var(--warn-bg);display:grid;gap:10px}
 .veh-tomar p{margin:0;color:var(--fg)}
+/* Visor por encima de las hojas (entrega, vehículos) y páginas ya dibujadas (PDF de la entrega) */
+.visor{z-index:95}
+.visor-b img.visor-pag{max-height:none;width:100%;max-width:900px;background:#fff}
+.visor.es-pdf .visor-b img.visor-pag.zoom{width:220%;max-width:none}

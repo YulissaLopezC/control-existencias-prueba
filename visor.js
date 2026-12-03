@@ -88,6 +88,15 @@ function cargarPdfjs() {
   });
   return pdfjs;
 }
+// Páginas ya dibujadas en el móvil (p. ej. el PDF de la entrega): se ven una debajo de otra, con «← Volver».
+export function verPaginas(urls, titulo) {
+  const el = caja(); ++pidiendo;
+  el.classList.add('es-pdf');
+  el.querySelector('.visor-t').textContent = titulo || 'PDF';
+  el.querySelector('.visor-pie').textContent = 'Desliza para ver todas las páginas. Toca una página para ampliarla.';
+  el.hidden = false; document.body.classList.add('visor-abierto');
+  cuerpo(urls.map((u, i) => `<img class="visor-pag" src="${esc(u)}" alt="Página ${i + 1} de ${urls.length}">`).join(''));
+}
 export async function verPdf(id, titulo) {
   const el = caja(), yo = ++pidiendo;
   el.classList.add('es-pdf');

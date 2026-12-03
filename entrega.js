@@ -1,9 +1,12 @@
 // Confirmación de entrega al cliente (EN PRUEBAS: solo usuarios «dev»).
 // Desde «2 Clientes», cada cliente tiene «🧾 Confirmar entrega»: formato (A4 o ticket de 58 mm, sirve para
 // rollos de 55 a 58 mm), observaciones opcionales y firma del cliente con el dedo (obligatoria para confirmar).
-// «✓ Confirmar entrega» guarda la entrega en la app (lo hace app.js con opciones.guardar); imprimir es opcional
-// y se hace con el cuadro de impresión del sistema (ahí se elige la impresora térmica o «Guardar como PDF»).
-// Una entrega guardada se ve tal cual (firma incluida) y se puede volver a imprimir; solo oficina la corrige o deshace.
+// «✓ Confirmar entrega» guarda la entrega en la app (lo hace app.js con opciones.guardar). Desde el 03/12/2026 ya
+// no se abre el cuadro de impresión: la app genera un PDF (A4 o ticket de 58 mm, con o sin copia para el cliente)
+// y el chófer lo comparte (WhatsApp, app de la impresora, «Imprimir», Archivos…) o lo ve dentro de la app.
+// El PDF se hace aquí mismo, sin librerías: el papel se dibuja en un canvas y va como imagen en el PDF.
+// «Borrar firma» pregunta antes de borrar.
+// Una entrega guardada se ve tal cual (firma incluida) y se puede volver a generar su PDF; solo oficina la corrige o deshace.
 //
 // abrirEntrega(datos, opciones)
 //   datos    = { empresa, cliente, n, pedidos[], fecha, chofer, lineas[{ref, desc, q, pide, um, kg}] } (lo de ahora)
@@ -77,7 +80,11 @@ body.ent-abierta{overflow:hidden}
 #ent-hoja .ent-err{color:var(--bad);font-weight:600;margin:6px 0 0}
 #ent-hoja .btn.ent-verde{background:var(--ok);border-color:var(--ok);color:#fff}
 #ent-hoja .btn.ent-rojo{background:transparent;border-color:var(--bad);color:var(--bad)}
-#ent-hoja .ent-imp{display:none}`;
+#ent-hoja .ent-imp{display:none}
+#ent-hoja .ent-pdf{display:flex;gap:10px;align-items:center;padding:10px 12px;border:1px solid var(--line);border-radius:10px;background:var(--surface-2)}
+#ent-hoja .ent-pdf>span:first-child{font-size:1.8rem}
+#ent-hoja .ent-pdf b{display:block;word-break:break-all;font-size:.9rem}#ent-hoja .ent-pdf small{color:var(--muted,#5d6b78)}
+#ent-hoja .btn.ent-rojo-lleno{background:var(--bad);border-color:var(--bad);color:#fff}`;
   document.head.appendChild(st);
 }
 
@@ -122,17 +129,12 @@ function papelTicket(copia) {
 }
 const papel = () => fmt === 'a4' ? papelA4() : papelTicket('');
 
-// En el iPhone el aviso «afterprint» llega antes de que el teléfono prepare la impresión; si en ese
-// momento se quitaba el modo impresión, salía impresa la pantalla (como una captura). Por eso el modo
-// impresión (que solo actúa al imprimir) se pone al abrir la hoja y se quita solo al cerrarla, y se
-// espera a que la pantalla esté lista antes de abrir el cuadro de impresión.
-const listoParaImprimir = () => new Promise(ok => requestAnimationFrame(() => requestAnimationFrame(() => setTimeout(ok, 60))));
 
 /* ---------- pantalla ---------- */
 export function cerrarEntrega() {
   const el = document.getElementById('ent-hoja'); if (el) el.remove();
-  document.body.classList.remove('ent-abierta', 'ent-imprimir');
-  const pg = document.getElementById('ent-page'); if (pg) pg.textContent = '';
+  document.body.classList.remove('ent-abierta');
+  if (pdf) { URL.revokeObjectURL(pdf.url); pdf.pags.forEach(u => URL.revokeObjectURL(u)); pdf = null; }
   D = null; O = {}; G = null; firma = null; obs = ''; guardando = false;
 }
 export function abrirEntrega(datos, opciones = {}) {
@@ -143,8 +145,8 @@ export function abrirEntrega(datos, opciones = {}) {
   const el = document.createElement('div');
   el.id = 'ent-hoja'; el.setAttribute('role', 'dialog'); el.setAttribute('aria-modal', 'true'); el.setAttribute('aria-label', 'Entrega');
   el.innerHTML = `<div class="ent-barra"><b id="ent-tit"></b><button type="button" class="ent-x" data-ent-cerrar aria-label="Cerrar">✕</button></div>
-    <div class="ent-cuerpo" id="ent-cuerpo"></div><div class="ent-imp" id="ent-imp"></div>`;
-  document.body.appendChild(el); document.body.classList.add('ent-abierta', 'ent-imprimir');
+    <div class="ent-cuerpo" id="ent-cuerpo"></div>`;
+  document.body.appendChild(el); document.body.classList.add('ent-abierta');
   montar();
 }
 function selFormato() {
@@ -165,7 +167,7 @@ function montar() {
       ${selFormato()}
       <div class="ent-prev" id="ent-prev"></div>
       <div class="ent-btns">
-        <button type="button" class="btn" data-ent-imprimir>🖨️ Volver a imprimir</button>
+        <button type="button" class="btn" data-ent-imprimir>📄 Generar PDF</button>
         ${O.oficina ? `<button type="button" class="btn ghost" data-ent-corregir>✏️ Corregir (oficina)</button>
         <button type="button" class="btn ent-rojo" data-ent-deshacer>↩ Deshacer confirmación (oficina)</button>`
         : '<p class="ent-hint">Si hay que corregirla o deshacerla, avisa a oficina.</p>'}
@@ -185,7 +187,7 @@ function montar() {
         ${confirma ? `<button type="button" class="btn ent-verde" data-ent-confirmar>✓ ${modo === 'corregir' ? 'Guardar corrección' : 'Confirmar entrega'}</button>
         <p class="ent-hint" id="ent-conf-h"></p><p class="ent-err" id="ent-err" hidden></p>`
         : '<p class="ent-hint">Solo quien lleva este cliente u oficina puede confirmar la entrega.</p>'}
-        <button type="button" class="btn ghost" data-ent-imprimir>🖨️ ${confirma ? 'Solo imprimir (sin confirmar)' : 'Imprimir / Guardar PDF'}</button>
+        <button type="button" class="btn ghost" data-ent-imprimir>📄 ${confirma ? 'Solo generar PDF (sin confirmar)' : 'Generar PDF'}</button>
         <button type="button" class="btn ghost" data-ent-cerrar>${modo === 'corregir' ? 'Cancelar' : 'Cerrar'}</button>
       </div>
       <p class="ent-hint" id="ent-hint"></p>`;
@@ -198,8 +200,8 @@ function pintar() {
   el.querySelectorAll('[data-ent-fmt]').forEach(b => b.setAttribute('aria-pressed', String(b.dataset.entFmt === fmt)));
   el.querySelector('#ent-prev').innerHTML = papel();
   el.querySelector('#ent-hint').textContent = fmt === 'tk'
-    ? 'Al imprimir se abre el cuadro del sistema: elige la impresora de tickets. Si no aparece, elige «Guardar como PDF» y compártelo a la app de la impresora.'
-    : 'Al imprimir se abre el cuadro del sistema, donde eliges la impresora o «Guardar como PDF».';
+    ? 'Se genera un PDF del ticket (58 mm). Desde «Compartir» lo mandas a la app de la impresora, por WhatsApp o a «Imprimir».'
+    : 'Se genera un PDF en A4 para compartirlo o imprimirlo desde «Compartir».';
   const b = el.querySelector('[data-ent-confirmar]');
   if (b) { b.disabled = !firma || guardando; b.textContent = guardando ? 'Guardando…' : '✓ ' + (modo === 'corregir' ? 'Guardar corrección' : 'Confirmar entrega'); }
   const h = el.querySelector('#ent-conf-h'); if (h) h.textContent = firma ? '' : 'La firma del cliente es obligatoria para confirmar.';
@@ -245,10 +247,10 @@ async function confirmar() {
   try {
     G = await O.guardar({ firma, obs, fmt: fmt === 'a4' ? 'A4' : 'Ticket', hora: corr && G ? G.hora : ahoraHM(), lineas: D.lineas, chofer: D.chofer || '' }, corr);
     guardando = false; modo = 'ver'; montar();
-    if (!corr) preguntar(`<p><b>✓ Entrega guardada</b></p><p class="ent-hint">${ESC(D.cliente)} · ${ESC(G.hora || '')}. ¿Imprimir ahora?</p>
+    if (!corr) preguntar(`<p><b>✓ Entrega guardada</b></p><p class="ent-hint">${ESC(D.cliente)} · ${ESC(G.hora || '')}. ¿Generar el PDF ahora? Siempre lleva la copia de reparto.</p>
       <button type="button" class="btn" data-ent-resp="2">Sí, con copia para el cliente</button>
       <button type="button" class="btn ghost" data-ent-resp="1">Sí, solo la de reparto</button>
-      <button type="button" class="btn ghost" data-ent-resp="0">No, sin papel</button>`, v => { if (v !== '0') imprimir(+v); });
+      <button type="button" class="btn ghost" data-ent-resp="0">No, sin PDF</button>`, v => { if (v !== '0') generarPdf(+v); });
   } catch (e) {
     console.error('guardar entrega', e); guardando = false; pintar();
     const er = document.getElementById('ent-err');
@@ -271,30 +273,156 @@ function preguntar(html, cb) {
   p.innerHTML = `<div>${html}</div>`; el.appendChild(p); respuesta = cb;
 }
 
-/* ---------- imprimir ---------- */
-async function imprimir(copias) {
-  const imp = document.getElementById('ent-imp'); if (!imp) return;
-  const docs = fmt === 'a4'
-    ? (copias === 2 ? [papelA4(), papelA4()] : [papelA4()])
-    : (copias === 2 ? [papelTicket('Copia cliente'), papelTicket('Copia reparto')] : [papelTicket('Copia reparto')]);
-  imp.innerHTML = docs.map((h, i) => `<div class="${i < docs.length - 1 ? 'ent-salto' : ''}">${h}</div>`).join('');
-  // Tamaño de página: A4 normal; el ticket a 58 mm de ancho y tan largo como el papel que ocupa.
-  let pg = document.getElementById('ent-page'); if (!pg) { pg = document.createElement('style'); pg.id = 'ent-page'; document.head.appendChild(pg); }
-  if (fmt === 'a4') pg.textContent = '@page{size:A4;margin:12mm}';
-  else {
-    imp.style.cssText = 'display:block;position:absolute;left:-9999px;top:0';
-    const alto = Math.max(...[...imp.querySelectorAll('.ent-tk')].map(t => t.getBoundingClientRect().height)) * 25.4 / 96;
-    imp.style.cssText = '';
-    pg.textContent = `@page{size:58mm ${Math.ceil(alto + 4)}mm;margin:0}`;
-  }
-  document.body.classList.add('ent-imprimir');
-  await listoParaImprimir();
-  if (document.getElementById('ent-hoja')) print();
+/* ---------- PDF ---------- */
+// Se dibuja cada copia en un canvas (10 px por mm, más que los 203 ppp de una impresora térmica) y cada canvas
+// va como una página JPEG del PDF. A4: páginas de 210 × 297 mm (si el pedido es largo, sigue en otra página).
+// Ticket: 58 mm de ancho y tan largo como haga falta, una página por copia.
+const PXMM = 10;
+let pdf = null; // { blob, url, nombre, pags: [url de cada página] }
+const cargarImg = src => new Promise(ok => { if (!src) { ok(null); return; } const im = new Image(); im.onload = () => ok(im); im.onerror = () => ok(null); im.src = src; });
+function maqueta(anchoMm, altoPag, mg) {
+  const med = document.createElement('canvas').getContext('2d');
+  const L = { pags: [[]], y: mg.t, x: mg.l, w: anchoMm - mg.l - mg.r, anchoMm, altoPag, mg };
+  const fuente = (pt, b) => `${b ? 'bold ' : ''}${(pt * 25.4 / 72) * PXMM}px Arial, Helvetica, sans-serif`;
+  L.mm = pt => pt * 25.4 / 72;
+  // Parte el texto en líneas que caben en «ancho» (mm); las palabras más largas que la línea se cortan.
+  L.partir = (txt, pt, b, ancho) => {
+    med.font = fuente(pt, b); const max = ancho * PXMM, out = [];
+    String(txt ?? '').split('\n').forEach(par => {
+      let lin = '';
+      par.split(/\s+/).filter(Boolean).forEach(w => {
+        while (med.measureText(w).width > max && w.length > 1) { let k = w.length - 1; while (k > 1 && med.measureText(w.slice(0, k)).width > max) k--; if (lin) { out.push(lin); lin = ''; } out.push(w.slice(0, k)); w = w.slice(k); }
+        const t = lin ? lin + ' ' + w : w;
+        if (med.measureText(t).width <= max) lin = t; else { if (lin) out.push(lin); lin = w; }
+      });
+      out.push(lin);
+    });
+    return out;
+  };
+  L.sitio = h => { if (altoPag && L.y + h > altoPag - mg.b && L.pags[L.pags.length - 1].length) { L.pags.push([]); L.y = mg.t; } };
+  L.op = o => L.pags[L.pags.length - 1].push(o);
+  // Bloque de texto (o varias columnas lado a lado): partes = [{ t, pt, b, color }], col = { x, w, al }.
+  L.fila = cols => {
+    const hechas = cols.map(c => { let h = 0; const ls = []; c.partes.forEach(p => { const lh = L.mm(p.pt) * (p.lh || 1.3); L.partir(p.t, p.pt, p.b, c.w).forEach(s => { ls.push({ s, p, dy: h }); h += lh; }); }); return { c, ls, h }; });
+    const h = Math.max(...hechas.map(x => x.h));
+    L.sitio(h);
+    hechas.forEach(({ c, ls }) => ls.forEach(({ s, p, dy }) => L.op({ t: 'txt', s, x: L.x + (c.x || 0), w: c.w, y: L.y + dy, pt: p.pt, b: p.b, al: c.al || 'left', color: p.color || '#000', font: fuente(p.pt, p.b) })));
+    L.y += h; return h;
+  };
+  L.texto = (t, pt = 9, b = false, al = 'left', color) => L.fila([{ w: L.w, al, partes: [{ t, pt, b, color }] }]);
+  L.raya = (sep = 2, dash = true, color = '#000', grosor = 0.25) => { L.sitio(sep * 2); L.y += sep; L.op({ t: 'raya', y: L.y, x: L.x, w: L.w, dash, color, grosor }); L.y += sep; };
+  L.hueco = mm => { L.y += mm; };
+  L.img = (im, w, h, al = 'center', linea = true) => {
+    L.sitio(h); const x = al === 'center' ? L.x + (L.w - w) / 2 : L.x;
+    if (im) { const k = Math.min(w * 0.95 / im.width, h * 0.9 / im.height), iw = im.width * k, ih = im.height * k; L.op({ t: 'img', im, x: x + (w - iw) / 2, y: L.y + h - ih - 0.6, w: iw, h: ih }); }
+    else L.op({ t: 'txt', s: '(sin firma)', x, w, y: L.y + h - 5, pt: 8, al: 'center', color: '#999', font: fuente(8) });
+    if (linea) L.op({ t: 'raya', y: L.y + h, x, w, dash: false, color: '#000', grosor: 0.25 });
+    L.y += h;
+  };
+  return L;
 }
-const pedirCopias = () => preguntar(`<p><b>¿Imprimir también copia para el cliente?</b></p><p class="ent-hint">Siempre sale una copia para reparto.</p>
-  <button type="button" class="btn" data-ent-resp="2">Sí, 2 copias (cliente y reparto)</button>
+function aCanvas(L) {
+  return L.pags.map(ops => {
+    const altoMm = L.altoPag || (L.y + L.mg.b);
+    const cv = document.createElement('canvas'); cv.width = Math.round(L.anchoMm * PXMM); cv.height = Math.round(altoMm * PXMM);
+    const g = cv.getContext('2d'); g.fillStyle = '#fff'; g.fillRect(0, 0, cv.width, cv.height); g.textBaseline = 'top';
+    ops.forEach(o => {
+      if (o.t === 'txt') { g.font = o.font; g.fillStyle = o.color; g.textAlign = o.al; g.fillText(o.s, (o.al === 'center' ? o.x + o.w / 2 : o.al === 'right' ? o.x + o.w : o.x) * PXMM, o.y * PXMM); }
+      else if (o.t === 'raya') { g.strokeStyle = o.color; g.lineWidth = Math.max(1, o.grosor * PXMM); g.setLineDash(o.dash ? [PXMM * 0.8, PXMM * 0.6] : []); g.beginPath(); g.moveTo(o.x * PXMM, o.y * PXMM); g.lineTo((o.x + o.w) * PXMM, o.y * PXMM); g.stroke(); }
+      else if (o.t === 'img') g.drawImage(o.im, o.x * PXMM, o.y * PXMM, o.w * PXMM, o.h * PXMM);
+    });
+    return { cv, wMm: L.anchoMm, hMm: altoMm };
+  });
+}
+function ticketPdf(copia, im) {
+  const L = maqueta(58, null, { t: 3, r: 4, b: 5, l: 4 }), P = 9, S = 7.5;
+  if (copia) { L.texto(`— ${copia} —`, S, false, 'center'); L.hueco(1.5); }
+  L.texto(D.empresa.toUpperCase(), P, true, 'center'); L.texto('Nota de entrega', P, false, 'center'); L.raya();
+  L.texto(D.cliente, P, true); L.texto(`Cód. ${D.n} · Pedido${D.pedidos.length > 1 ? 's' : ''} ${D.pedidos.join(', ')}`, P); L.texto(`Servicio: ${fF(D.fecha)}`, P); L.raya();
+  D.lineas.forEach(l => { L.hueco(1.2); L.fila([{ x: 0, w: 15, partes: [{ t: lineaQ(l), pt: P, b: true }] },
+    { x: 16, w: L.w - 16, partes: [{ t: l.desc, pt: P }, ...notaLinea(l).map(x => ({ t: '* ' + x, pt: S })), { t: 'Ref. ' + l.ref, pt: S }] }]); });
+  L.raya();
+  L.texto(`Líneas: ${D.lineas.length} · Bultos: ${fQ(bultos())}`, P, true); L.texto(`Chófer: ${D.chofer || '—'}`, P); L.texto(`Entregado: ${fF(D.fecha)} ${horaPapel()}`, P);
+  if (obs) { L.raya(); L.texto('Observaciones:', P, true); L.texto(obs, P); }
+  L.raya(); L.texto('Recibí conforme:', P); L.img(im, L.w, 18); L.hueco(2); L.texto('Gracias', P, false, 'center');
+  return aCanvas(L);
+}
+function a4Pdf(copia, im) {
+  const L = maqueta(210, 297, { t: 14, r: 14, b: 14, l: 14 }), P = 10.5, AZUL = '#1d4e89';
+  if (copia) L.texto(copia, 8.5, false, 'right', '#555');
+  L.texto(D.empresa, P, true, 'left', AZUL); L.raya(1, false, AZUL, 0.6); L.hueco(1);
+  L.texto('Confirmación de entrega', 15, true); L.hueco(1.5);
+  L.texto(`Cliente: ${D.cliente} (Cód. ${D.n})`, P); L.texto(`Pedido${D.pedidos.length > 1 ? 's' : ''}: ${D.pedidos.join(', ')}`, P);
+  L.texto(`Día de servicio: ${fF(D.fecha)} · Chófer: ${D.chofer || '—'}`, P); L.hueco(3);
+  const cols = (a, b, c, bold) => [{ x: 0, w: 30, partes: [a] }, { x: 32, w: L.w - 32 - 34, partes: b }, { x: L.w - 32, w: 32, partes: [c] }];
+  L.fila(cols({ t: 'Cant.', pt: P, b: true }, [{ t: 'Artículo', pt: P, b: true }], { t: 'Ref.', pt: P, b: true })); L.raya(1, false, '#999', 0.3);
+  D.lineas.forEach(l => { L.fila(cols({ t: lineaQ(l), pt: P, b: true }, [{ t: l.desc, pt: P }, ...notaLinea(l).map(x => ({ t: `(${x})`, pt: 8.5 }))], { t: l.ref, pt: P })); L.raya(1, false, '#ccc', 0.3); });
+  L.hueco(2); L.texto(`Líneas: ${D.lineas.length} · Bultos: ${fQ(bultos())}`, P, true);
+  if (obs) { L.hueco(2); L.texto('Observaciones: ' + obs, P); }
+  L.hueco(4); L.texto(`Recibí conforme · ${fF(D.fecha)} ${horaPapel()}`, P); L.hueco(1);
+  const x0 = L.x, w0 = L.w; L.w = w0 * 0.6; L.img(im, L.w, 19, 'left'); L.w = w0; L.x = x0;
+  return aCanvas(L);
+}
+// PDF mínimo: cada página es una imagen JPEG a página completa.
+async function armarPdf(pags) {
+  const enc = new TextEncoder(), partes = [], offs = [];
+  let len = 0;
+  const add = x => { const b = typeof x === 'string' ? enc.encode(x) : x; partes.push(b); len += b.length; };
+  const obj = (n, cuerpo) => { offs[n] = len; add(`${n} 0 obj\n`); cuerpo(); add('\nendobj\n'); };
+  const jpgs = await Promise.all(pags.map(p => new Promise((ok, ko) => p.cv.toBlob(b => b ? ok(b) : ko(new Error('No se pudo dibujar el PDF.')), 'image/jpeg', 0.92)).then(b => b.arrayBuffer()).then(a => new Uint8Array(a))));
+  const urls = await Promise.all(pags.map(p => new Promise(ok => p.cv.toBlob(b => ok(URL.createObjectURL(b)), 'image/jpeg', 0.85))));
+  add('%PDF-1.4\n'); add(new Uint8Array([37, 226, 227, 207, 211, 10]));
+  const N = pags.length;
+  obj(1, () => add('<< /Type /Catalog /Pages 2 0 R >>'));
+  obj(2, () => add(`<< /Type /Pages /Kids [${pags.map((_, i) => `${3 + 3 * i} 0 R`).join(' ')}] /Count ${N} >>`));
+  pags.forEach((p, i) => {
+    const w = (p.wMm * 72 / 25.4).toFixed(2), h = (p.hMm * 72 / 25.4).toFixed(2), n = 3 + 3 * i, cs = `q ${w} 0 0 ${h} 0 0 cm /Im${i} Do Q`;
+    obj(n, () => add(`<< /Type /Page /Parent 2 0 R /MediaBox [0 0 ${w} ${h}] /Resources << /XObject << /Im${i} ${n + 2} 0 R >> >> /Contents ${n + 1} 0 R >>`));
+    obj(n + 1, () => { add(`<< /Length ${cs.length} >>\nstream\n${cs}\nendstream`); });
+    obj(n + 2, () => { add(`<< /Type /XObject /Subtype /Image /Width ${p.cv.width} /Height ${p.cv.height} /ColorSpace /DeviceRGB /BitsPerComponent 8 /Filter /DCTDecode /Length ${jpgs[i].length} >>\nstream\n`); add(jpgs[i]); add('\nendstream'); });
+  });
+  const xref = len, total = 3 + 3 * N;
+  add(`xref\n0 ${total}\n0000000000 65535 f \n${offs.slice(1, total).map(o => String(o).padStart(10, '0') + ' 00000 n \n').join('')}`);
+  add(`trailer\n<< /Size ${total} /Root 1 0 R >>\nstartxref\n${xref}\n%%EOF\n`);
+  return { blob: new Blob(partes, { type: 'application/pdf' }), pags: urls };
+}
+const limpio = t => String(t || '').normalize('NFD').replace(/[̀-ͯ]/g, '').replace(/[^A-Za-z0-9]+/g, '-').replace(/^-+|-+$/g, '').slice(0, 40);
+async function generarPdf(copias) {
+  preguntar('<p><b>Generando PDF…</b></p><p class="ent-hint">Un momento.</p>', null);
+  const nodo = document.querySelector('#ent-hoja .ent-pide:last-child');
+  try {
+    const im = await cargarImg(firma);
+    const pags = fmt === 'a4' ? (copias === 2 ? [...a4Pdf('Copia cliente', im), ...a4Pdf('Copia reparto', im)] : a4Pdf('', im))
+      : (copias === 2 ? [...ticketPdf('Copia cliente', im), ...ticketPdf('Copia reparto', im)] : ticketPdf('Copia reparto', im));
+    const hecho = await armarPdf(pags);
+    if (pdf) { URL.revokeObjectURL(pdf.url); pdf.pags.forEach(u => URL.revokeObjectURL(u)); }
+    const nombre = `Entrega_${limpio(D.n)}_${limpio(D.cliente)}_${fF(D.fecha).replace(/\//g, '-')}.pdf`;
+    pdf = { ...hecho, url: URL.createObjectURL(hecho.blob), nombre };
+    if (nodo) nodo.remove();
+    if (!document.getElementById('ent-hoja')) return;
+    preguntar(`<p><b>✓ PDF listo</b></p>
+      <div class="ent-pdf"><span>📄</span><span><b>${ESC(nombre)}</b><small>${fmt === 'a4' ? 'A4' : 'Ticket 58 mm'} · ${pags.length} página${pags.length === 1 ? '' : 's'}${copias === 2 ? ' (cliente y reparto)' : ' (reparto)'}</small></span></div>
+      <button type="button" class="btn" data-ent-compartir>📤 Compartir o imprimir</button>
+      <button type="button" class="btn ghost" data-ent-verpdf>👁 Ver el PDF</button>
+      <button type="button" class="btn ghost" data-ent-resp="ok">Listo</button>`, null);
+  } catch (e) {
+    console.error('pdf entrega', e); if (nodo) nodo.remove();
+    preguntar(`<p><b>No se pudo generar el PDF</b></p><p class="ent-hint">${ESC(e && e.message || 'Inténtalo de nuevo.')}</p><button type="button" class="btn ghost" data-ent-resp="ok">Cerrar</button>`, null);
+  }
+}
+// Compartir: el cuadro «Compartir» del teléfono (WhatsApp, app de la impresora, Imprimir, Archivos…).
+// Si el navegador no puede compartir archivos (p. ej. en el ordenador), se descarga.
+function compartirPdf() {
+  if (!pdf) return;
+  const f = new File([pdf.blob], pdf.nombre, { type: 'application/pdf' });
+  if (navigator.canShare && navigator.canShare({ files: [f] })) navigator.share({ files: [f], title: pdf.nombre }).catch(e => { if (e && e.name !== 'AbortError') descargarPdf(); });
+  else descargarPdf();
+}
+function descargarPdf() { const a = document.createElement('a'); a.href = pdf.url; a.download = pdf.nombre; document.body.appendChild(a); a.click(); a.remove(); }
+const pedirCopias = () => preguntar(`<p><b>¿Generar el PDF con copia para el cliente?</b></p><p class="ent-hint">Siempre lleva la copia de reparto.</p>
+  <button type="button" class="btn" data-ent-resp="2">Sí, con copia para el cliente</button>
   <button type="button" class="btn ghost" data-ent-resp="1">No, solo la de reparto</button>
-  <button type="button" class="btn ghost" data-ent-resp="0">Cancelar</button>`, v => { if (v !== '0') imprimir(+v); });
+  <button type="button" class="btn ghost" data-ent-resp="0">Cancelar</button>`, v => { if (v !== '0') generarPdf(+v); });
 
 /* ---------- eventos ---------- */
 document.addEventListener('click', e => {
@@ -304,7 +432,15 @@ document.addEventListener('click', e => {
   if (e.target.closest('[data-ent-cerrar]')) { if (modo === 'corregir') { modo = 'ver'; firma = G.firma; obs = G.obs || ''; D.lineas = G.lineas || D.lineas; montar(); } else cerrarEntrega(); return; }
   const f = e.target.closest('[data-ent-fmt]');
   if (f) { fmt = f.dataset.entFmt; try { localStorage.setItem(CLAVE_FMT, fmt); } catch (x) { /* */ } pintar(); return; }
-  if (e.target.closest('[data-ent-borrar]')) { const cv = document.getElementById('ent-cv'); if (cv && cv._borrar) cv._borrar(); return; }
+  if (e.target.closest('[data-ent-borrar]')) {
+    if (!firma) return;
+    preguntar(`<p><b>¿Seguro que quieres borrar la firma?</b></p><p class="ent-hint">El cliente tendrá que volver a firmar.</p>
+      <button type="button" class="btn ent-rojo-lleno" data-ent-resp="si">Sí, borrar firma</button>
+      <button type="button" class="btn ghost" data-ent-resp="no">No, dejarla</button>`, v => { if (v !== 'si') return; const cv = document.getElementById('ent-cv'); if (cv && cv._borrar) cv._borrar(); });
+    return;
+  }
+  if (e.target.closest('[data-ent-compartir]')) { compartirPdf(); return; }
+  if (e.target.closest('[data-ent-verpdf]')) { if (pdf) { const p = pdf; import('./visor.js?v=4').then(m => m.verPaginas(p.pags, p.nombre)); } return; }
   if (e.target.closest('[data-ent-confirmar]')) { confirmar(); return; }
   if (e.target.closest('[data-ent-corregir]')) { modo = 'corregir'; D.lineas = O.lineasAhora || D.lineas; D.chofer = O.choferAhora ?? D.chofer; montar(); return; }
   if (e.target.closest('[data-ent-deshacer]')) { deshacer(); return; }
