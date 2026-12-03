@@ -54,7 +54,7 @@ const firma = () => ({ nombre: yo ? yo.nombre : '', uid: yo ? yo.uid : null, ts:
 let alb = null, albCargando = false;
 function cargarAlbaran() {
   if (alb || albCargando) return; albCargando = true;
-  import('./albaran.js?v=8').then(m => {
+  import('./albaran.js?v=9').then(m => {
     m.initAlbaran({ getFecha: () => fecha, firma, toast: t => toast(t), puedeLeer: () => esDev(), puede: g => esOficina() || chofAlm(g) === (yo && yo.uid),
       listaDe: g => (dia ? dia.productos : []).filter(p => p.g === g).map(p => ({ c: p.c, d: p.d, q: p.q, um: isEK(p) ? 'EK' : (p.um || 'UNIDAD') })) });
     alb = m; buildRecogida();
@@ -67,7 +67,7 @@ let veh = null, vehCargando = null;
 function conVehiculos(fn) {
   if (!yo) return;
   if (veh) { fn(veh); return; }
-  if (!vehCargando) vehCargando = import('./vehiculos.js?v=13').then(m => { m.initVehiculos({ firma, toast: t => toast(t), hoy, esOficina: () => esOficina() }); veh = m; return m; })
+  if (!vehCargando) vehCargando = import('./vehiculos.js?v=14').then(m => { m.initVehiculos({ firma, toast: t => toast(t), hoy, esOficina: () => esOficina() }); veh = m; return m; })
     .catch(e => { console.error('vehiculos.js', e); vehCargando = null; toast('No se pudo abrir Vehículos'); });
   vehCargando.then(m => m && fn(m));
 }
@@ -141,7 +141,7 @@ let alm = null, almCargando = null;
 function conAlmacen(fn) {
   if (!verAlmacen()) return;
   if (alm) { fn(alm); return; }
-  if (!almCargando) almCargando = import('./almacen.js?v=5').then(m => { m.initAlmacen({ firma, toast: t => toast(t), hoy, esOficina: () => esOficina(),
+  if (!almCargando) almCargando = import('./almacen.js?v=6').then(m => { m.initAlmacen({ firma, toast: t => toast(t), hoy, esOficina: () => esOficina(),
     fechas: () => dias.map(d => d.id), productosDe: f => f === fecha && dia ? dia.productos : ((dias.find(d => d.id === f) || {}).productos || []) }); alm = m; return m; })
     .catch(e => { console.error('almacen.js', e); almCargando = null; toast('No se pudo abrir Almacén'); });
   almCargando.then(m => m && fn(m));

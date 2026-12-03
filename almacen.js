@@ -7,7 +7,10 @@
 //   «Validar como realizado» (queda Terminado y bloqueado) → informe de entrada (hoja/PDF).
 //   Registro de entrada de mercancía (sustituye la hoja de papel «Registro de entrada mercancía
 //   Jaime Llorca»): en cada recepción, nº de albarán, temperatura de recepción, control de etiquetado
-//   y estado, incidencias y dos firmas con el dedo (Freiremar y Viña), guardado en el campo «rec».
+//   y estado, incidencias y dos firmas con el dedo («Firma almacén (recibe)» y «(revisa)»; antes Freiremar
+//   y Viña), guardado en el campo «rec». Al crear el pedido, la casilla «La mercancía ya llegó» permite
+//   registrar la entrada en el mismo momento (queda validado y terminado).
+// Almacenes propios (lugares donde se guarda la mercancía): TU, AVAS, HGE y EXT (ALMACENES).
 //   Almacén → «Registro de entradas» lista una fila por entrada validada y la imprime con la forma de la hoja.
 // - Salidas (fase 2): elegir almacén (TU = almacén propio) y fecha; los artículos se cargan de la lista
 //   del día que salen de ese almacén (y se pueden añadir a mano). Por artículo: fotos de caja y etiqueta,
@@ -16,19 +19,24 @@
 // Datos: almacen_pedidos/{PROV__NUM} y almacen_salidas/{ALM__FECHA__NNN}.
 // Archivos en Drive: Almacén / Entradas / PROV / NUM y Almacén / Salidas / FECHA / ALM-NNN.
 import { db, auth, doc, collection, setDoc, deleteDoc, onSnapshot, runTransaction, MODO } from './fb.js?v=29';
-import { urlFoto, guardarEnCache } from './visor.js?v=2';
+import { urlFoto, guardarEnCache, verPdf as verPdfVisor } from './visor.js?v=3';
 import { abrirHoja } from './hoja.js?v=2';
 
 const SCRIPT_URL = 'https://script.google.com/macros/s/AKfycbwVvZly3YpUWv5W-vFE8PZT1y0Pf2zZhLpNcDmPLLlMcg0gnNpzDDE_ln-dB0tuGQA/exec';
 const LADO_MAX = 1600, CALIDAD = 0.72, MAX_FOTOS = 10, MAX_PDF = 8 * 1024 * 1024;
-const ALMACEN = 'TU';
+const ALMACEN = 'TU';   // por defecto (y en los pedidos antiguos, que no lo guardaban)
+// Almacenes propios: siglas (lo que se guarda) y nombre (lo que se ve).
+const ALMACENES = [['TU', 'TU · Propio'], ['AVAS', 'AVA Selección'], ['HGE', 'HGE Logística'], ['EXT', 'Extra']];
+const SIGLAS_PROPIAS = ALMACENES.map(a => a[0]);
+const nombreAlm = g => { const a = ALMACENES.find(x => x[0] === g); return a ? a[1] : String(g || ''); };
+const FIRMAS = { 1: 'Firma almacén (recibe)', 2: 'Firma almacén (revisa)' };
 const NOMBRE_REGISTRO = 'JAIME LLORCA';   // título de la hoja de registro (como la de papel)
 const ZONA = 'Atlantic/Canary';
 
 let ctx = null;                  // de app.js: firma(), toast(t), hoy(), fechas(), productosDe(fecha)
 let peds = {}, unsub = null, err = false;
 let pant = 'menu', sel = null, abiertos = new Set();
-const nuevoVacio = () => ({ prov: '', num: '', fecha: '', modo: 'pegar', texto: '', prev: null, manual: [], md: '', mq: '', mu: 'uds', pdf: null, error: '', enviando: false });
+const nuevoVacio = () => ({ prov: '', num: '', fecha: '', modo: 'pegar', texto: '', prev: null, manual: [], md: '', mq: '', mu: 'uds', pdf: null, error: '', enviando: false, alm: ALMACEN, llego: false });
 let nv = nuevoVacio();
 let fichaErr = '', subiendo = false, borrar = false, guardarT = null, guardarRT = null;
 let regMes = '', regProv = '';   // filtros del Registro de entradas
@@ -87,6 +95,7 @@ function pintar() {
       : pant === 'sal' ? pSal() : pant === 'sart' ? pSalArt() : pant === 'sver' ? pSalVer()
       : peds[sel] ? pFicha(peds[sel]) : `${atras('ent', 'Entradas')}<div class="empty"><p>Cargando el pedido…</p></div>`);
   if (pant === 'ped') { cargarMiniaturas(); montarFirmasRec(); }
+  if (pant === 'nuevo' && nv.llego) montarFirmasRec();
   if (pant === 'sal' || pant === 'sart' || pant === 'sver') cargarMinisSal();
 }
 const pendientes = () => Object.values(peds).filter(p => !terminado(p));
@@ -140,7 +149,7 @@ function pNuevo() {
       <datalist id="alm-provs">${provs.map(p => `<option value="${esc(p)}">`).join('')}</datalist>
       <div class="veh-dos"><label><span class="veh-lb">Nº de pedido ${req('Obligatorio')}</span><input class="field" id="alm-num" value="${esc(N.num)}" placeholder="Ej. TGT-003" autocomplete="off" maxlength="40"></label>
         <label><span class="veh-lb">Fecha del pedido</span><input class="field" id="alm-fecha" type="date" value="${esc(N.fecha)}"></label></div>
-      <label><span class="veh-lb">Almacén de entrada</span><input class="field" value="${ALMACEN}" disabled></label>
+      <label><span class="veh-lb">Almacén de entrada ${req('Obligatorio')}</span><select class="field" id="alm-alm">${ALMACENES.map(([g, n]) => `<option value="${g}" ${g === N.alm ? 'selected' : ''}>${esc(n)}</option>`).join('')}</select></label>
     </div>
     <div class="card veh-form">
       <span class="veh-lb">Artículos del pedido ${req('Al menos 1')}</span>
@@ -153,9 +162,14 @@ function pNuevo() {
         : `<div class="veh-dos"><label class="veh-camara">📎 Subir PDF<input type="file" accept="application/pdf" id="alm-pdf" hidden></label><label class="veh-camara">📷 Foto<input type="file" accept="image/*" capture="environment" id="alm-pdf-foto" hidden></label></div>`}
       <p class="hint" style="margin:0">Es lo que se abre con «Ver PDF» en la ficha. Si no se adjunta, «Ver PDF» muestra el pedido generado por la app.</p>
     </div>
+    <div class="card veh-form">
+      <label class="alm-llego"><input type="checkbox" id="alm-llego" ${N.llego ? 'checked' : ''}> <span>La mercancía ya llegó: registrar la entrada ahora</span></label>
+      <p class="hint" style="margin:0">${N.llego ? 'Se crea el pedido ya recibido y validado (todos los artículos como recibidos completos). Si algún artículo llegó con diferencias, quita la casilla y haz la recepción desde la ficha.' : 'Sin marcar, el pedido queda pendiente y la recepción se hace después desde la ficha.'}</p>
+    </div>
+    ${N.llego ? cardDatosRec(pedNuevo) + cardControlRec(pedNuevo) : ''}
     ${MODO !== 'real' ? '<p class="hint">Modo prueba: el PDF y las fotos no se suben a Drive; solo se guarda el pedido.</p>' : ''}
     <p class="veh-err" ${N.error ? '' : 'hidden'}>${esc(N.error)}</p>
-    <button type="button" class="btn veh-verde alm-ancho" data-alm-crear ${N.enviando ? 'disabled' : ''}>${N.enviando ? 'Creando…' : '✓ Crear pedido'}</button>`;
+    <button type="button" class="btn veh-verde alm-ancho" data-alm-crear ${N.enviando ? 'disabled' : ''}>${N.enviando ? 'Creando…' : N.llego ? '✓ Crear y validar entrada' : '✓ Crear pedido'}</button>`;
 }
 
 function pFicha(p) {
@@ -174,7 +188,7 @@ function pFicha(p) {
   const hechas = ch.filter(x => x && x.e).length;
   return `${atras('ent', 'Entradas')}
     <div class="veh-cab"><h2 class="veh-tit">Pedido ${esc(p.num)}</h2>${estadoChip(p)}</div>
-    <p class="veh-sub">${esc(p.prov)} · Almacén ${esc(p.almacen || ALMACEN)} · ${esc(fmtFecha(p.fecha))} · ${arts.length} artículo${arts.length === 1 ? '' : 's'}</p>
+    <p class="veh-sub">${esc(p.prov)} · Almacén ${esc(nombreAlm(p.almacen || ALMACEN))} · ${esc(fmtFecha(p.fecha))} · ${arts.length} artículo${arts.length === 1 ? '' : 's'}</p>
     <div class="veh-dos alm-acc"><button type="button" class="btn ghost" data-alm-verpdf>📄 Ver PDF</button>
       ${t ? '<button type="button" class="btn ghost" disabled>📷 Hacer foto</button>' : `<label class="btn ghost alm-foto-btn">${subiendo ? 'Subiendo…' : `📷 Hacer foto${fotos.length ? ` (${fotos.length})` : ''}`}<input type="file" accept="image/*" capture="environment" id="alm-foto" hidden ${subiendo ? 'disabled' : ''}></label>`}</div>
     ${fotos.length ? `<div class="veh-miniaturas veh-fotos alm-fotos">${fotos.map((f, i) => `<button type="button" class="veh-mini-foto" data-foto="${esc(f.id)}" data-foto-tit="Recepción ${i + 1} · ${esc(p.num)}" data-mini="${esc(f.id)}"><span>Recepción ${i + 1}</span></button>`).join('')}</div>` : ''}
@@ -240,7 +254,7 @@ async function subirAlm(datos, blobs) {
 }
 
 /* ================= guardar ================= */
-function limpiarNuevo() { nv = nuevoVacio(); }
+function limpiarNuevo() { nv = nuevoVacio(); delete recLocal[NUEVO_ID]; delete pedNuevo.rec; }
 async function crearPedido() {
   const N = nv; if (N.enviando) return;
   const prov = N.prov.trim().toUpperCase(), num = N.num.trim(), arts = artsNuevo();
@@ -248,17 +262,19 @@ async function crearPedido() {
   const id = idDe(prov, num);
   N.error = !prov ? 'Escribe el proveedor.' : !num ? 'Escribe el número de pedido.' : peds[id] ? `El pedido ${num} de ${prov} ya existe.`
     : !artsNuevo().length ? (N.modo === 'pegar' ? 'Pega la lista y pulsa «Revisar lista».' : 'Añade al menos un artículo.') : '';
+  if (!N.error && N.llego) N.error = errorRec(recDe(pedNuevo));
   if (N.error) { pintar(); return; }
   N.enviando = true; pintar();
   try {
     let pdf = null;
     if (N.pdf && MODO === 'real') { const [a] = await subir({ prov, num }, 'Pedido', [N.pdf.blob]); pdf = a; guardarEnCache(a.id, N.pdf.url); }
-    const f = ctx.firma();
-    await setDoc(doc(db, 'almacen_pedidos', id), {
-      prov, num, fecha: N.fecha || ctx.hoy(), almacen: ALMACEN, arts: artsNuevo().map(a => ({ c: a.c || '', d: a.d, q: a.q, u: a.u || 'uds' })),
-      pdf, estado: 'abierto', check: [], fotos: [], alta: f,
-    });
-    limpiarNuevo(); abiertos.add(prov); sel = id; pant = 'ped'; fichaErr = ''; pintar(); scrollTo(0, 0); ctx.toast(`Pedido ${num} creado`);
+    const f = ctx.firma(), arts = artsNuevo().map(a => ({ c: a.c || '', d: a.d, q: a.q, u: a.u || 'uds' }));
+    const datos = { prov, num, fecha: N.fecha || ctx.hoy(), almacen: SIGLAS_PROPIAS.includes(N.alm) ? N.alm : ALMACEN, arts, pdf, estado: 'abierto', check: [], fotos: [], alta: f };
+    // «La mercancía ya llegó»: se crea ya validado, con todos los artículos recibidos completos.
+    if (N.llego) Object.assign(datos, { check: arts.map(a => ({ r: a.q, e: 'Correcto', inc: '' })), rec: recLimpio(recDe(pedNuevo)), estado: 'terminado', validado: f });
+    await setDoc(doc(db, 'almacen_pedidos', id), datos);
+    const llego = N.llego;
+    limpiarNuevo(); abiertos.add(prov); sel = id; pant = 'ped'; fichaErr = ''; pintar(); scrollTo(0, 0); ctx.toast(llego ? `Pedido ${num} creado y entrada validada` : `Pedido ${num} creado`);
   } catch (e) { console.error(e); nv.error = msgError(e); }
   finally { nv.enviando = false; if (pant === 'nuevo') pintar(); }
 }
@@ -278,17 +294,11 @@ function checkDe(p) {
 async function validar(p) {
   const ch = checkDe(p), arts = p.arts || [];
   const sin = ch.findIndex(c => !c.e), sinInc = ch.findIndex(c => c.e === 'No correcto' && !String(c.inc || '').trim());
-  const R = recDe(p), temp = numero(R.temp);
-  fichaErr = !String(R.alb || '').trim() ? 'Escribe el nº de albarán.'
-    : !String(R.temp || '').trim() || !Number.isFinite(temp) || temp < -40 || temp > 40 ? 'Escribe la temperatura de recepción en °C (por ejemplo 4 o -18).'
-    : sin >= 0 ? `Marca Correcto o No correcto en «${arts[sin].d}».` : sinInc >= 0 ? `Describe la incidencia de «${arts[sinInc].d}».`
-    : !R.etq ? 'Indica el control de etiquetado y estado de la mercancía.'
-    : R.etq === 'No correcto' && !String(R.inc || '').trim() ? 'Escribe la incidencia del etiquetado o estado de la mercancía.'
-    : !String(R.n1 || '').trim() || !R.f1 ? 'Falta el nombre y la firma de quien recibe por Freiremar.'
-    : !String(R.n2 || '').trim() || !R.f2 ? 'Falta el nombre y la firma por Viña.' : '';
+  const R = recDe(p);
+  fichaErr = sin >= 0 ? `Marca Correcto o No correcto en «${arts[sin].d}».` : sinInc >= 0 ? `Describe la incidencia de «${arts[sinInc].d}».` : errorRec(R);
   if (fichaErr) { pintar(); return; }
   clearTimeout(guardarT); clearTimeout(guardarRT);
-  const rec = { alb: String(R.alb).trim(), temp, etq: R.etq, inc: String(R.inc || '').trim(), n1: String(R.n1).trim(), f1: R.f1, n2: String(R.n2).trim(), f2: R.f2 };
+  const rec = recLimpio(R);
   const cambios = { check: ch.map(c => ({ r: Number(c.r), e: c.e, inc: c.e === 'No correcto' ? String(c.inc || '').trim() : '' })), rec, estado: 'terminado', validado: ctx.firma() };
   try {
     await setDoc(doc(db, 'almacen_pedidos', p.id), cambios, { merge: true });
@@ -302,23 +312,39 @@ async function validar(p) {
 // Lo que se va escribiendo se guarda también aquí: cuando llega una actualización de la base (por ejemplo
 // al guardar el checklist) el pedido se reemplaza, y sin esto se perdería lo escrito que aún no se ha guardado.
 let recLocal = {};
+// Pedido «de mentira» para el registro de entrada en «Nuevo pedido» (casilla «La mercancía ya llegó»): no se guarda hasta crear.
+const NUEVO_ID = '__nuevo', pedNuevo = { id: NUEVO_ID };
+const pedRec = () => pant === 'nuevo' ? (nv.llego ? pedNuevo : null) : pant === 'ped' ? peds[sel] : null;
+const errorRec = R => { const temp = numero(R.temp);
+  return !String(R.alb || '').trim() ? 'Escribe el nº de albarán.'
+    : !String(R.temp || '').trim() || !Number.isFinite(temp) || temp < -40 || temp > 40 ? 'Escribe la temperatura de recepción en °C (por ejemplo 4, o 18 y luego ± para -18).'
+    : !R.etq ? 'Indica el control de etiquetado y estado de la mercancía.'
+    : R.etq === 'No correcto' && !String(R.inc || '').trim() ? 'Escribe la incidencia del etiquetado o estado de la mercancía.'
+    : !String(R.n1 || '').trim() || !R.f1 ? `Falta el nombre y la ${FIRMAS[1].toLowerCase()}.`
+    : !String(R.n2 || '').trim() || !R.f2 ? `Falta el nombre y la ${FIRMAS[2].toLowerCase()}.` : ''; };
+const recLimpio = R => ({ alb: String(R.alb).trim(), temp: numero(R.temp), etq: R.etq, inc: String(R.inc || '').trim(), n1: String(R.n1).trim(), f1: R.f1, n2: String(R.n2).trim(), f2: R.f2, fv: 1 });
 function recDe(p) {
   if (!recLocal[p.id]) recLocal[p.id] = { alb: '', temp: '', etq: '', inc: '', n1: '', f1: null, n2: ctx.firma().nombre || '', f2: null, ...(p.rec || {}) };
   p.rec = recLocal[p.id];
   return p.rec;
 }
 function guardarRec(p, ya) {
+  if (p.id === NUEVO_ID) return;   // en «Nuevo pedido» se guarda todo junto al crear
   clearTimeout(guardarRT);
   const rec = { ...p.rec };
   guardarRT = setTimeout(() => setDoc(doc(db, 'almacen_pedidos', p.id), { rec }, { merge: true }).catch(e => { console.error(e); fichaErr = msgError(e); pintar(); }), ya ? 0 : 500);
 }
+// Las entradas validadas antes del 03/12/2026 llevan las firmas de Freiremar y Viña: se siguen viendo así.
+const nomFirma = (R, n) => R && R.fv ? FIRMAS[n] : n === 1 ? 'Freiremar' : 'Viña';
 const fmtTemp = t => `${String(t).replace('.', ',')} °C`;
 function cardDatosRec(p) {
   const t = terminado(p), R = t ? (p.rec || {}) : recDe(p);
   if (t && !p.rec) return '';
   return `<div class="card veh-form alm-rec-card"><span class="veh-sec">Datos de la entrada</span>
     <div class="veh-dos"><label><span class="veh-lb">Nº de albarán ${t ? '' : req('Obligatorio')}</span><input class="field" data-alm-rec-k="alb" value="${esc(R.alb || '')}" maxlength="40" autocomplete="off" placeholder="Ej. 26003254" ${t ? 'disabled' : ''}></label>
-      <label><span class="veh-lb">Temperatura (°C) ${t ? '' : req('Obligatorio')}</span><input class="field" data-alm-rec-k="temp" value="${esc(String(R.temp ?? '').replace('.', ','))}" inputmode="decimal" maxlength="6" placeholder="Ej. 4" ${t ? 'disabled' : ''}></label></div>
+      <label><span class="veh-lb">Temperatura (°C) ${t ? '' : req('Obligatorio')}</span>${t ? `<input class="field" value="${esc(String(R.temp ?? '').replace('.', ','))}" disabled>`
+        : `<span class="alm-temp"><button type="button" class="alm-pm${String(R.temp ?? '').trim().startsWith('-') ? ' neg' : ''}" data-alm-signo aria-label="Cambiar signo (negativo para congelado)">±</button><input class="field" id="alm-temp" data-alm-rec-k="temp" value="${esc(String(R.temp ?? '').replace('.', ','))}" inputmode="decimal" maxlength="6" placeholder="Ej. 4"></span>`}</label></div>
+    ${t ? '' : '<p class="hint" style="margin:0">Bajo cero (congelado): escribe el número y toca <b>±</b>, por ejemplo 18 → -18.</p>'}
   </div>`;
 }
 function cardControlRec(p) {
@@ -327,20 +353,20 @@ function cardControlRec(p) {
   const R = t ? p.rec : recDe(p);
   const firma = (n, quien) => t
     ? `<figure><img src="${esc(R['f' + n] || '')}" alt="Firma ${quien}"><figcaption>${quien}: ${esc(R['n' + n] || '')}</figcaption></figure>`
-    : `<label><span class="veh-lb">${n === 1 ? 'Recibe por Freiremar' : 'Por Viña'} ${req('Obligatorio')}</span><input class="field" data-alm-rec-k="n${n}" value="${esc(R['n' + n] || '')}" maxlength="60" autocomplete="off" placeholder="Nombre"></label>
-       <span class="veh-lb">Firma ${quien} ${req('Obligatorio')}</span>
+    : `<label><span class="veh-lb">${quien} · nombre ${req('Obligatorio')}</span><input class="field" data-alm-rec-k="n${n}" value="${esc(R['n' + n] || '')}" maxlength="60" autocomplete="off" placeholder="Nombre de quien ${n === 1 ? 'recibe' : 'revisa'}"></label>
+       <span class="veh-lb">${quien} ${req('Obligatorio')}</span>
        <div class="veh-pad"><canvas id="alm-firma-${n}"></canvas><span id="alm-firma-ph-${n}">Firma aquí con el dedo</span></div>
        <button type="button" class="veh-atras" data-alm-firma-borrar="${n}">Borrar firma</button>`;
   return `<div class="card veh-form alm-rec-card"><span class="veh-sec">Control y firmas</span>
     <span class="veh-lb">Control de etiquetado y estado de la mercancía ${t ? '' : req('Obligatorio')}</span>
     <div class="veh-seg${R.etq ? ' elegido' : ''}">${[['Correcto', 'bien'], ['No correcto', 'mal']].map(([v, tono]) => `<button type="button" class="${R.etq === v ? 'on ' + tono : ''}" aria-pressed="${R.etq === v}" data-alm-etq="${v}" ${t ? 'disabled' : ''}>${R.etq === v ? '✓ ' : ''}${v}</button>`).join('')}</div>
     <label><span class="veh-lb">Incidencias ${!t && R.etq === 'No correcto' ? req('Obligatorio') : t ? '' : '(opcional)'}</span><textarea class="field veh-nota" data-alm-rec-k="inc" rows="2" maxlength="400" placeholder="Ej. 2 cajas con el etiquetado roto" ${t ? 'disabled' : ''}>${esc(R.inc || '')}</textarea></label>
-    ${t ? `<div class="veh-firmas">${firma(1, 'Freiremar')}${firma(2, 'Viña')}</div>` : `${firma(1, 'Freiremar')}${firma(2, 'Viña')}`}
+    ${t ? `<div class="veh-firmas">${firma(1, nomFirma(R, 1))}${firma(2, nomFirma(R, 2))}</div>` : `${firma(1, FIRMAS[1])}${firma(2, FIRMAS[2])}`}
   </div>`;
 }
 // Firma con el dedo: se monta cada vez que se pinta la ficha y redibuja la firma ya hecha.
 function montarFirmasRec() {
-  const p = peds[sel]; if (!p || terminado(p)) return;
+  const p = pedRec(); if (!p || terminado(p)) return;
   const R = recDe(p);
   [1, 2].forEach(n => {
     const cv = document.getElementById('alm-firma-' + n); if (!cv) return;
@@ -356,7 +382,7 @@ function montarFirmasRec() {
     const pt = e => { const b = cv.getBoundingClientRect(); return [e.clientX - b.left, e.clientY - b.top]; };
     cv.addEventListener('pointerdown', e => { e.preventDefault(); dib = true; try { cv.setPointerCapture(e.pointerId); } catch (z) { /* */ } const [a, b] = pt(e); x.beginPath(); x.moveTo(a, b); ph.hidden = true; });
     cv.addEventListener('pointermove', e => { if (!dib) return; const [a, b] = pt(e); x.lineTo(a, b); x.stroke(); hay = true; });
-    const fin = () => { if (!dib) return; dib = false; if (hay) { const q = peds[sel]; if (!q || terminado(q)) return; recDe(q)['f' + n] = recortarFirma(cv); fichaErr = ''; guardarRec(q, true); } };
+    const fin = () => { if (!dib) return; dib = false; if (hay) { const q = pedRec(); if (!q || terminado(q)) return; recDe(q)['f' + n] = recortarFirma(cv); fichaErr = ''; nv.error = ''; guardarRec(q, true); } };
     cv.addEventListener('pointerup', fin); cv.addEventListener('pointercancel', fin);
   });
 }
@@ -401,7 +427,7 @@ function imprimirRegistro() {
     #veh-print .reg-t .v td{height:24px}#veh-print .reg-cab{width:100%;border-collapse:collapse;font:bold 9pt Arial,Helvetica,sans-serif;color:#000}#veh-print .reg-cab td{width:auto;font-family:Arial,Helvetica,sans-serif;text-transform:none;letter-spacing:0;color:#000;font-weight:bold;border:1px solid #000;padding:6px}
     #veh-print .reg-inc{border:1px solid #000;border-top:0;padding:5px 6px;min-height:40px;font:9pt Arial,Helvetica,sans-serif;color:#000}</style>
     <table class="reg-cab"><tr><td style="width:30%">DISTRIBUCIONES ANTONIO VIÑA MEDINA</td><td><div style="font-size:13pt;text-align:center">REGISTRO DE ENTRADA MERCANCÍA ${esc(NOMBRE_REGISTRO)}</div><div style="font-weight:normal;margin-top:3px">Frecuencia: Cada entrada${periodo ? ' · ' + esc(periodo) : ''}</div></td></tr></table>
-    <table class="reg-t"><colgroup><col style="width:11%"><col style="width:18%"><col style="width:14%"><col style="width:11%"><col style="width:16%"><col style="width:14%"><col style="width:16%"></colgroup><tr><th>FECHA</th><th>PROVEEDOR</th><th>ALBARÁN</th><th>TEMPERATURA RECEPCIÓN (FREIREMAR)</th><th>FIRMA FREIREMAR</th><th>CONTROL ETIQUETADO Y ESTADO MERCANCÍA</th><th>FIRMA VIÑA</th></tr>
+    <table class="reg-t"><colgroup><col style="width:11%"><col style="width:18%"><col style="width:14%"><col style="width:11%"><col style="width:16%"><col style="width:14%"><col style="width:16%"></colgroup><tr><th>FECHA</th><th>PROVEEDOR</th><th>ALBARÁN</th><th>TEMPERATURA RECEPCIÓN</th><th>FIRMA ALMACÉN (RECIBE)</th><th>CONTROL ETIQUETADO Y ESTADO MERCANCÍA</th><th>FIRMA ALMACÉN (REVISA)</th></tr>
     ${lista.map(p => { const R = p.rec || {}; return `<tr><td>${esc(fCorta(fechaEnt(p)))}</td><td>${esc(p.prov)}</td><td>${esc(R.alb || '')}</td><td class="c">${R.temp != null && R.temp !== '' ? esc(String(R.temp).replace('.', ',')) + '°' : ''}</td>
       <td>${R.f1 ? `<img src="${esc(R.f1)}" alt="">` : ''}</td><td class="c">${R.etq === 'No correcto' ? '✗ No correcto' : R.etq ? '✓ Correcto' : ''}</td><td>${R.f2 ? `<img src="${esc(R.f2)}" alt="">` : ''}</td></tr>`; }).join('')}
     ${Array.from({ length: vac }, () => '<tr class="v"><td></td><td></td><td></td><td></td><td></td><td></td><td></td></tr>').join('')}</table>
@@ -410,7 +436,7 @@ function imprimirRegistro() {
 }
 
 /* ================= hojas (pedido e informe de entrada) ================= */
-const cabHoja = (titulo, p) => `<div class="vp-cab"><div><b>Distribuciones Antonio Viña</b><span>${esc(titulo)}</span></div><div class="vp-f">${esc(fmtFecha(p.fecha))}<br>Almacén ${esc(p.almacen || ALMACEN)}</div></div>`;
+const cabHoja = (titulo, p) => `<div class="vp-cab"><div><b>Distribuciones Antonio Viña</b><span>${esc(titulo)}</span></div><div class="vp-f">${esc(fmtFecha(p.fecha))}<br>Almacén ${esc(nombreAlm(p.almacen || ALMACEN))}</div></div>`;
 function hojaPedido(p) {
   return `${cabHoja('Pedido a proveedor', p)}<h1>${esc(p.prov)} · Pedido ${esc(p.num)}</h1>
     <table><tr><th>Artículo</th><td><b>Cantidad</b></td></tr>${(p.arts || []).map(a => `<tr><th>${a.c ? esc(a.c) + ' · ' : ''}${esc(a.d)}</th><td>${fmtQ(a.q)} ${esc(a.u)}</td></tr>`).join('')}</table>
@@ -432,23 +458,21 @@ async function htmlInforme(p) {
         return `<tr><th>${esc(a.d)}</th><td>${fmtQ(a.q)} ${esc(a.u)}</td><td>${fmtQ(c.r ?? a.q)}</td><td style="color:${mal ? '#b3261e' : '#1e7b4f'}">${esc(c.e || '—')}${mal && c.inc ? ' · ' + esc(c.inc) : ''}</td></tr>`; }).join('')}</table>
     ${docs.length ? `<h2>Documentos e imágenes</h2><div class="vp-fotos">${docs.map(([t], i) => urls[i] ? `<figure><img src="${urls[i]}" alt=""><figcaption>${esc(t)}</figcaption></figure>` : `<figure class="vp-sin"><figcaption>${esc(t)} (no se pudo cargar)</figcaption></figure>`).join('')}</div>` : ''}
     ${p.pdf && p.pdf.mime === 'application/pdf' ? '<p>Se adjuntó el PDF del pedido original (se abre desde «Ver PDF» en la app).</p>' : ''}
-    ${p.rec && (p.rec.f1 || p.rec.f2) ? `<div class="vp-firmas vp-firmas-img">${[[p.rec.f1, `Freiremar: ${p.rec.n1 || ''}`], [p.rec.f2, `Viña: ${p.rec.n2 || ''}`]].map(([img, t]) => `<div>${img ? `<img src="${esc(img)}" alt="">` : ''}<span>${esc(t)}</span></div>`).join('')}</div>` : ''}
+    ${p.rec && (p.rec.f1 || p.rec.f2) ? `<div class="vp-firmas vp-firmas-img">${[[p.rec.f1, `${nomFirma(p.rec, 1)}: ${p.rec.n1 || ''}`], [p.rec.f2, `${nomFirma(p.rec, 2)}: ${p.rec.n2 || ''}`]].map(([img, t]) => `<div>${img ? `<img src="${esc(img)}" alt="">` : ''}<span>${esc(t)}</span></div>`).join('')}</div>` : ''}
     <p class="vp-pie">Pedido creado por ${esc(p.alta && p.alta.nombre || '')} · ${esc(cuando(p.alta && p.alta.ts))}</p>`;
 }
 function abrirInforme(p) { abrirHoja({ titulo: 'Informe de entrada', html: htmlInforme(p) }); }
 function verPdf(p) {
   if (!p.pdf) { abrirHoja({ titulo: `Pedido ${p.num}`, html: hojaPedido(p) }); return; }
-  if (p.pdf.mime !== 'application/pdf') { import('./visor.js?v=2').then(m => m.verFoto(p.pdf.id, `Pedido ${p.num}`)); return; }
-  // PDF: se abre la pestaña ya (si no, el móvil la bloquea) y se le pasa el archivo cuando llega.
-  const w = open('', '_blank');
-  urlFoto(p.pdf.id).then(url => { if (w) w.location = url; else location.href = url; })
-    .catch(e => { if (w) w.close(); ctx.toast(e && e.message ? e.message : 'No se pudo abrir el PDF'); });
+  if (p.pdf.mime !== 'application/pdf') { import('./visor.js?v=3').then(m => m.verFoto(p.pdf.id, `Pedido ${p.num}`)); return; }
+  // PDF: se ve dentro de la app (visor con todas las páginas y «← Volver»), sin abrir otra pestaña.
+  verPdfVisor(p.pdf.id, `Pedido ${p.num}`);
 }
 
 /* ================= eventos ================= */
 function clic(e) {
   if (clicSal(e)) return;
-  const t = e.target.closest('[data-alm-ir],[data-alm-prov],[data-alm-ped],[data-alm-modo],[data-alm-revisar],[data-alm-add-art],[data-alm-quitar-art],[data-alm-quitar-pdf],[data-alm-crear],[data-alm-est],[data-alm-validar],[data-alm-informe],[data-alm-verpdf],[data-alm-borrar],[data-alm-etq],[data-alm-firma-borrar],[data-alm-reg-imp]');
+  const t = e.target.closest('[data-alm-ir],[data-alm-prov],[data-alm-ped],[data-alm-modo],[data-alm-revisar],[data-alm-add-art],[data-alm-quitar-art],[data-alm-quitar-pdf],[data-alm-crear],[data-alm-est],[data-alm-validar],[data-alm-informe],[data-alm-verpdf],[data-alm-borrar],[data-alm-etq],[data-alm-firma-borrar],[data-alm-reg-imp],[data-alm-signo]');
   if (!t || !el || !el.contains(t)) return;
   const d = t.dataset, p = peds[sel];
   if (d.almIr) { if (pant === 'nuevo' && d.almIr !== 'nuevo') limpiarNuevo(); if (d.almIr === 'nuevo') { limpiarNuevo(); nv.fecha = ctx.hoy(); } pant = d.almIr; fichaErr = ''; borrar = false; pintar(); scrollTo(0, 0); return; }
@@ -466,9 +490,17 @@ function clic(e) {
   if ('almQuitarPdf' in d) { if (nv.pdf) URL.revokeObjectURL(nv.pdf.url); nv.pdf = null; pintar(); return; }
   if ('almCrear' in d) { crearPedido(); return; }
   if ('almRegImp' in d) { imprimirRegistro(); return; }
+  const pr = pedRec();
+  if (pr && !terminado(pr) && (d.almEtq || d.almFirmaBorrar || 'almSigno' in d)) {
+    const R = recDe(pr); fichaErr = ''; nv.error = '';
+    if (d.almEtq) R.etq = d.almEtq;
+    else if (d.almFirmaBorrar) R['f' + d.almFirmaBorrar] = null;
+    else { const v = String(R.temp ?? '').trim(); R.temp = v.startsWith('-') ? v.slice(1) : '-' + v; }
+    pintar(); guardarRec(pr, !d.almEtq);
+    if ('almSigno' in d) { const i = document.getElementById('alm-temp'); if (i) { i.focus(); const n = i.value.length; try { i.setSelectionRange(n, n); } catch (z) { /* */ } } }
+    return;
+  }
   if (!p) return;
-  if (d.almEtq && !terminado(p)) { const R = recDe(p); R.etq = d.almEtq; fichaErr = ''; pintar(); guardarRec(p); return; }
-  if (d.almFirmaBorrar && !terminado(p)) { const R = recDe(p); R['f' + d.almFirmaBorrar] = null; pintar(); guardarRec(p, true); return; }
   if (d.almEst && !terminado(p)) { const ch = checkDe(p), i = Number(d.almEst); ch[i].e = d.v; if (d.v === 'Correcto') ch[i].inc = ''; else if (!ch[i].inc) ch[i].inc = sugerirInc(p, i); fichaErr = ''; pintar(); guardarCheck(p); return; }
   if ('almValidar' in d) { validar(p); return; }
   if ('almInforme' in d) { abrirInforme(p); return; }
@@ -494,7 +526,10 @@ function escribir(e) {
   else if (id === 'alm-mu') nv.mu = e.target.value;
   else if (id === 'alm-reg-mes') { regMes = e.target.value; pintar(); }
   else if (id === 'alm-reg-prov') { regProv = e.target.value; pintar(); }
-  else if (d.almRecK !== undefined) { const p = peds[sel]; if (!p || terminado(p)) return; recDe(p)[d.almRecK] = e.target.value; guardarRec(p); }
+  else if (d.almRecK !== undefined) {
+    const p = pedRec(); if (!p || terminado(p)) return; recDe(p)[d.almRecK] = e.target.value; guardarRec(p);
+    if (d.almRecK === 'temp') { const b = el && el.querySelector('[data-alm-signo]'); if (b) b.classList.toggle('neg', e.target.value.trim().startsWith('-')); }
+  }
   else if (d.almRec !== undefined || d.almInc !== undefined) {
     const p = peds[sel]; if (!p || terminado(p)) return;
     const ch = checkDe(p);
@@ -513,6 +548,8 @@ async function cambiar(e) {
     if (dif !== 0) { ch[i].e = 'No correcto'; ch[i].inc = sugerirInc(p, i); } else if (ch[i].e === 'No correcto' && /^(Faltan|Sobran) /.test(ch[i].inc || '')) { ch[i].e = 'Correcto'; ch[i].inc = ''; }
     pintar(); guardarCheck(p); return;
   }
+  if (id === 'alm-alm') { nv.alm = e.target.value; return; }
+  if (id === 'alm-llego') { nv.llego = e.target.checked; nv.error = ''; pintar(); return; }
   if (id === 'alm-pdf' || id === 'alm-pdf-foto') {
     const file = e.target.files && e.target.files[0]; if (!file) return;
     try {
@@ -576,15 +613,16 @@ const nRevisar = s => (s.arts || []).filter((_, i) => aRevisar(linDe(s, i))).len
 const fmtTraz = l => [l.lote ? `Lote ${l.lote}` : '', l.fe ? `${l.tipo === 'cp' ? 'C. pref.' : l.tipo === 'cad' ? 'Cad.' : 'Fecha'} ${fmtFecha(l.fe)}` : ''].filter(Boolean).join(' · ');
 
 function almacenesDe(f) {
-  const gs = [...new Set((ctx.productosDe(f) || []).map(p => p.g))].filter(g => g && g !== PROPIO).sort((a, b) => a.localeCompare(b, 'es'));
-  return [PROPIO, ...gs];
+  const gs = [...new Set((ctx.productosDe(f) || []).map(p => p.g))].filter(g => g && !SIGLAS_PROPIAS.includes(g)).sort((a, b) => a.localeCompare(b, 'es'));
+  return [...SIGLAS_PROPIAS, ...gs];
 }
 function fechasSal() {
   const fs = new Set([ctx.hoy(), ...ctx.fechas(), ...Object.values(sals).map(s => s.fecha)]);
   return [...fs].filter(Boolean).sort().reverse().slice(0, 30);
 }
+const opSal = g => `<option value="${esc(g)}" ${g === sG ? 'selected' : ''}>${esc(SIGLAS_PROPIAS.includes(g) ? nombreAlm(g) : g)}</option>`;
 const selectores = () => `<div class="veh-dos">
-    <label class="alm-lb"><span class="veh-lb">Almacén</span><select class="field" id="sal-g">${almacenesDe(fechaSal()).map(g => `<option value="${esc(g)}" ${g === sG ? 'selected' : ''}>${g === PROPIO ? 'TU · Propio' : esc(g)}</option>`).join('')}</select></label>
+    <label class="alm-lb"><span class="veh-lb">Almacén</span><select class="field" id="sal-g">${(gs => `<optgroup label="Almacenes propios">${gs.filter(g => SIGLAS_PROPIAS.includes(g)).map(opSal).join('')}</optgroup>${gs.some(g => !SIGLAS_PROPIAS.includes(g)) ? `<optgroup label="De la lista del día">${gs.filter(g => !SIGLAS_PROPIAS.includes(g)).map(opSal).join('')}</optgroup>` : ''}`)(almacenesDe(fechaSal()))}</select></label>
     <label class="alm-lb"><span class="veh-lb">Fecha de salida</span><select class="field" id="sal-f">${fechasSal().map(f => `<option value="${esc(f)}" ${f === fechaSal() ? 'selected' : ''}>${esc(fmtFecha(f))}${f === ctx.hoy() ? ' · hoy' : ''}</option>`).join('')}</select></label>
   </div>`;
 
@@ -746,7 +784,7 @@ async function htmlInformeSal(s) {
   const nFotos = arts.reduce((n, _, i) => n + (linDe(s, i).fotos || []).length, 0);
   return `<div class="vp-cab"><div><b>Distribuciones Antonio Viña</b><span>Informe de salida</span></div><div class="vp-f">${esc(fmtFecha(s.fecha))}<br>Almacén ${esc(s.g)}</div></div>
     <h1>Salida ${esc(s.num)}</h1>
-    <table><tr><th>Almacén</th><td>${esc(s.g)}${s.g === PROPIO ? ' · Propio' : ''}</td></tr><tr><th>Fecha de salida</th><td>${esc(fmtFecha(s.fecha))}</td></tr>
+    <table><tr><th>Almacén</th><td>${esc(SIGLAS_PROPIAS.includes(s.g) ? nombreAlm(s.g) : s.g)}</td></tr><tr><th>Fecha de salida</th><td>${esc(fmtFecha(s.fecha))}</td></tr>
       <tr><th>Guardada por</th><td>${esc(s.guardada && s.guardada.nombre || '—')} · ${esc(cuando(s.guardada && s.guardada.ts))}</td></tr></table>
     <h2>Artículos</h2>
     <table class="vp-check vp-sal"><tr><th>Foto</th><th>Artículo</th><td><b>Sale</b></td><td><b>Lote</b></td><td><b>Fecha</b></td></tr>

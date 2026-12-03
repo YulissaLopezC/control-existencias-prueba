@@ -712,3 +712,19 @@ body.veh-hoja-abierta{overflow:hidden}
 .alm-rec-card{margin-top:12px}
 .alm-reg-lista{padding:4px 12px;gap:0;margin-top:10px}
 .alm-reg-lista .alm-ped small{display:block}
+
+/* Visor: «← Volver» y PDF dentro de la app (todas las páginas una debajo de otra) */
+.visor-volver{min-height:44px;padding:0 16px;border:0;border-radius:10px;background:#fff;color:#16212b;font-weight:700;font-size:1rem;cursor:pointer;flex:none}
+.visor-t{flex:1;text-align:right}
+.visor-x{display:none}
+.visor.es-pdf .visor-b{flex-direction:column;align-items:center;justify-content:flex-start;gap:12px}
+.visor-b canvas{display:block;width:100%;max-width:900px;height:auto;background:#fff;border-radius:4px;cursor:zoom-in}
+.visor-b canvas.zoom{width:220%;max-width:none;cursor:zoom-out;align-self:flex-start}
+/* Almacén: casilla «La mercancía ya llegó» y temperatura con ± */
+.alm-llego{display:flex;align-items:center;gap:12px;font-weight:700;min-height:44px;cursor:pointer}
+.alm-llego input{width:24px;height:24px;flex:none;accent-color:var(--accent)}
+.alm-temp{display:grid;grid-template-columns:52px minmax(0,1fr);gap:6px}
+.alm-pm{min-height:44px;border:1.5px solid var(--accent);border-radius:8px;background:var(--surface);color:var(--accent);font-weight:700;font-size:1.3rem;cursor:pointer}
+.alm-pm.neg{background:var(--accent);color:var(--accent-fg)}
+.alm-rec-card .veh-dos>label{min-width:0}
+.alm-temp .field{min-width:0;width:100%}
