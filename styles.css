@@ -736,3 +736,6 @@ body.veh-hoja-abierta{overflow:hidden}
 .visor{z-index:95}
 .visor-b img.visor-pag{max-height:none;width:100%;max-width:900px;background:#fff}
 .visor.es-pdf .visor-b img.visor-pag.zoom{width:220%;max-width:none}
+/* Entrega confirmada por un chófer que no es el del cliente (control de oficina) */
+.clie .ent-sello-c.otro{background:var(--warn-bg);color:var(--warn)}
+.clie .ent-sello-c small{font-weight:600}
