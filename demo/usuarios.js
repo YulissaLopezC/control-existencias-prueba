@@ -1,5 +1,8 @@
 // Lista de personas de la app (la usan la versión de prueba y la tarea «Crear usuarios»).
-//  - Chóferes: entran sin escribir PIN; el PIN de aquí lo usa la app por dentro (es público a propósito).
+//  - Chóferes: el PIN de aquí SOLO vale en la versión de prueba/local (desde el 05/12/2026). El PIN real de
+//    cada chófer está en Firestore («pines/{uid}») y lo ve y cambia oficina en Oficina → Usuarios.
+//    «Crear usuarios» solo usa el de aquí para un chófer NUEVO que aún no tenga PIN en «pines»:
+//    en ese caso, cambiárselo desde la app justo después.
 //  - Oficina: el PIN de aquí SOLO vale en la versión de prueba/local. El PIN real de Don Antonio y
 //    Yulissa NO está en el código: está en los secretos de GitHub PIN_ANTONIO y PIN_YULISSA.
 export const USUARIOS_DEMO = [
