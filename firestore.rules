@@ -166,6 +166,17 @@ service cloud.firestore {
     }
     // bandeja/ y cargas/ son internas del proceso automático: nadie las lee desde la app.
 
+    // PIN de chóferes (Oficina → Usuarios). La copia del PIN que ve oficina: nadie la lee ni la escribe
+    // desde la app; solo el script «Gestor de PIN» y «Crear usuarios» (cuenta de servicio, no pasan por estas reglas).
+    match /pines/{uid} {
+      allow read, write: if false;
+    }
+    // Quién vio o cambió cada PIN y cuándo (sin el PIN). Lo lee oficina; lo escribe solo el script.
+    match /pines_registro/{id} {
+      allow read: if esOficina();
+      allow write: if false;
+    }
+
     // Versión de prueba (control-existencias-prueba): datos aparte, no tocan nada de lo real.
     match /prueba_dias/{doc=**} { allow read, write: if true; }
     match /prueba_config/{doc=**} { allow read, write: if true; }
