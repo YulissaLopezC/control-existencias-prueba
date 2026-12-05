@@ -10,7 +10,7 @@
 import { DEMO, db, auth, doc, collection, onSnapshot, query, orderBy, limit, onAuthStateChanged, signOut } from './fb.js?v=29'; // misma versión que app.js
 
 // URL de la aplicación web del script «Gestor de PIN». Vacía = función apagada.
-const PINES_URL = '';
+const PINES_URL = 'https://script.google.com/macros/s/AKfycbzjc0r56rH81zzBq6r9e-I9KK0DyH1jrQfx4J7m-k3_TorpXM_SCVf6rnZ29HspVur1/exec';
 
 const ZONA = 'Atlantic/Canary';
 const OCULTO = '••••••';
