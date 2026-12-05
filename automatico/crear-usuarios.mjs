@@ -4,7 +4,7 @@
 // Se puede repetir sin problema: si el usuario ya existe, actualiza su nombre, color y PIN.
 //
 // Lista de personas: demo/usuarios.js (la misma que usa la versión de prueba).
-// PIN reales: chóferes → el de demo/usuarios.js (entran sin escribirlo).
+// PIN reales: chóferes → el guardado en «pines/{uid}» (oficina lo cambia en la app); solo un chófer nuevo sin PIN usa el de demo/usuarios.js.
 //             oficina  → secretos de GitHub PIN_ANTONIO, PIN_YULISSA… (PIN_ + uid sin «u-», en mayúsculas).
 import { initializeApp, cert } from 'firebase-admin/app';
 import { getAuth } from 'firebase-admin/auth';
