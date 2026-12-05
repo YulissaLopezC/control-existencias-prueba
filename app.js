@@ -3,6 +3,7 @@ import {
   onAuthStateChanged, signInWithEmailAndPassword, signOut, borrarDatosDemo,
 } from './fb.js?v=29'; // OJO: albaran.js importa esta misma versión
 import { pdfLines, tipoDePdf, parseProveedores, parseDiario, cruzar, keyOf } from './parser.js?v=12';
+import { pinFila } from './pines.js?v=1'; // PIN de chóferes en Oficina → Usuarios (apagado mientras no tenga la URL del script)
 
 /* ================= utilidades ================= */
 const $ = s => document.querySelector(s);
@@ -1253,7 +1254,7 @@ function renderOficina() {
   }
   // Usuarios
   $('#n-usuarios').textContent = `${Object.values(usuarios).filter(u => !u.sinLogin).length} personas`;
-  $('#usuarios').innerHTML = Object.entries(usuarios).sort((a, b) => (a[1].orden ?? 9) - (b[1].orden ?? 9)).map(([uid, u]) => `<li>${chipChof(uid, u.nombre)} <span class="small">${u.rol === 'oficina' ? 'Oficina' : 'Chófer'}${u.dev ? ' · Desarrollo' : ''}${DEMO && u.pinDemo ? ' · PIN de prueba ' + esc(u.pinDemo) : ''}</span></li>`).join('');
+  $('#usuarios').innerHTML = Object.entries(usuarios).sort((a, b) => (a[1].orden ?? 9) - (b[1].orden ?? 9)).map(([uid, u]) => `<li>${chipChof(uid, u.nombre)} <span class="small">${u.rol === 'oficina' ? 'Oficina' : 'Chófer'}${u.dev ? ' · Desarrollo' : ''}${DEMO && u.pinDemo ? ' · PIN de prueba ' + esc(u.pinDemo) : ''}</span>${pinFila(uid, u, yo)}</li>`).join('');
 }
 $('#almacenes').addEventListener('change', e => {
   const s = e.target.closest('.alm-sel'); if (!s || !fecha) return;

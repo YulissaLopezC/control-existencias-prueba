@@ -17,7 +17,16 @@ initializeApp({ credential: cert(JSON.parse(sa)) });
 const auth = getAuth(), db = getFirestore();
 
 // El PIN de oficina nunca sale del código público: se lee de los secretos. Si falta alguno, no se toca nada.
-const pinDe = u => u.rol === 'oficina' ? process.env['PIN_' + u.uid.slice(2).toUpperCase()] : u.pin;
+// Chóferes (desde el 05/12/2026): si oficina ya le puso un PIN desde la app (Oficina → Usuarios → Cambiar),
+// manda ese, guardado en «pines/{uid}»; si todavía no hay, el de demo/usuarios.js, y se guarda en «pines»
+// para que oficina lo pueda ver. Así volver a lanzar esta tarea nunca deshace un PIN cambiado en la app.
+const pinesGuardados = {};
+for (const u of USUARIOS_DEMO) {
+  if (u.rol !== 'chofer' || u.sinLogin) continue;
+  const s = await db.doc(`pines/${u.uid}`).get();
+  if (s.exists && /^\d{6}$/.test(s.data().pin || '')) pinesGuardados[u.uid] = s.data().pin;
+}
+const pinDe = u => u.rol === 'oficina' ? process.env['PIN_' + u.uid.slice(2).toUpperCase()] : (pinesGuardados[u.uid] || u.pin);
 const malos = USUARIOS_DEMO.filter(u => !u.sinLogin && !/^\d{6}$/.test(pinDe(u) || ''));
 if (malos.length) {
   console.error('Falta el PIN (6 números) en los secretos de GitHub para: ' + malos.map(u => `${u.nombre} → PIN_${u.uid.slice(2).toUpperCase()}`).join(', '));
@@ -41,6 +50,10 @@ for (const u of USUARIOS_DEMO) {
       console.log(`Creado:      ${u.nombre}`);
     }
   } else console.log(`Buzón (sin cuenta): ${u.nombre}`);
+  if (u.rol === 'chofer' && !u.sinLogin && !pinesGuardados[u.uid]) {
+    await db.doc(`pines/${u.uid}`).set({ pin: pinDe(u), ts: Date.now(), por: 'crear-usuarios', porNombre: 'Crear usuarios' });
+    console.log(`  PIN guardado para oficina: ${u.nombre}`);
+  }
   await db.doc(`usuarios/${u.uid}`).set({
     nombre: u.nombre, rol: u.rol, color: u.color, email, orden: u.orden, sinLogin: !!u.sinLogin, dev: !!u.dev,
   });
