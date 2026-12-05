@@ -3,7 +3,7 @@ import {
   onAuthStateChanged, signInWithEmailAndPassword, signOut, borrarDatosDemo,
 } from './fb.js?v=29'; // OJO: albaran.js importa esta misma versión
 import { pdfLines, tipoDePdf, parseProveedores, parseDiario, cruzar, keyOf } from './parser.js?v=12';
-import { pinFila } from './pines.js?v=1'; // PIN de chóferes en Oficina → Usuarios (apagado mientras no tenga la URL del script)
+import { pinFila } from './pines.js?v=2'; // PIN de chóferes en Oficina → Usuarios (apagado mientras no tenga la URL del script)
 
 /* ================= utilidades ================= */
 const $ = s => document.querySelector(s);
