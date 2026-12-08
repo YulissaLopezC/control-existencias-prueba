@@ -29,7 +29,10 @@ const POR_PAGINA = 100;   // máximo que permite la API
 /** Paso 4: comprobar que la URL y el token funcionan. */
 function probarConexion() {
   const r = leer_('/iges2api/status');
-  console.log('Conexión OK con ADZ: ' + JSON.stringify(r));
+  console.log('ADZ responde: ' + JSON.stringify(r));
+  // /status responde aunque el token esté mal: la prueba de verdad es leer algo con el token.
+  const a = leer_('/iges2api/api/Almacenes', { limit: 1 });
+  console.log('Conexión OK con ADZ: el token funciona (' + ((a.data || []).length) + ' almacén leído de prueba).');
 }
 
 /** Paso 5: leerlo todo y dejarlo en una hoja de cálculo. */
@@ -115,7 +118,7 @@ function leer_(ruta, params) {
   });
   const txt = r.getContentText();
   if (r.getResponseCode() !== 200) throw new Error('ADZ ' + r.getResponseCode() + ' en ' + ruta + ': ' + txt.slice(0, 300));
-  return JSON.parse(txt);
+  try { return JSON.parse(txt); } catch (e) { return txt; } // /status responde texto («Ok»), no JSON
 }
 
 /* ---------- utilidades para la hoja ---------- */
