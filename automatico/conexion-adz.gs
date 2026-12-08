@@ -115,7 +115,7 @@ function leer_(ruta, params) {
   });
   const txt = r.getContentText();
   if (r.getResponseCode() !== 200) throw new Error('ADZ ' + r.getResponseCode() + ' en ' + ruta + ': ' + txt.slice(0, 300));
-  return JSON.parse(txt);
+  try { return JSON.parse(txt); } catch (e) { return txt; } // /status responde texto («Ok»), no JSON
 }
 
 /* ---------- utilidades para la hoja ---------- */
