@@ -1319,6 +1319,38 @@ $('#almacenes').addEventListener('click', e => {
 const exClave = t => sinTildes(t).replace(/[^a-z0-9]+/g, '-').replace(/^-|-$/g, '').slice(0, 40) || 'cliente';
 const ponOpts = (el, html) => { if (el.dataset.h !== html) { const v = el.value; el.innerHTML = html; el.dataset.h = html; if (v && [...el.options].some(o => o.value === v)) el.value = v; } };
 const exCerradas = new Set(); // fichas de cliente plegadas
+// Corregir y borrar el pedido extra completo de un cliente (pedido 09/12; solo oficina).
+// exEdit: cliente (p) cuyo pedido se está editando; exBorr: el borrador (nada se guarda hasta «Guardar cambios»).
+// exBorrando: cliente (p) con la confirmación de «Borrar pedido» abierta.
+let exEdit = null, exBorr = null, exBorrando = null, exGs = [], exUms = [];
+const exDeCli = p => Object.entries(extras).filter(([, x]) => x.p === p).map(([id, x]) => ({ id, ...x }));
+const exProdDia = x => dia ? dia.productos.find(i => i.g === x.g && i.c === x.c) : null;
+// Avisos antes de guardar o borrar: correo ya enviado / producto ya marcado en Recogida.
+function exAvisos(xs) {
+  const env = [...new Set(xs.map(x => x.g).filter(g => g && envios[g]))], rec = xs.filter(x => { const pr = exProdDia(x); return pr && est(pr); });
+  const m = [];
+  if (env.length) m.push(`El pedido de ${env.join(', ')} ya se envió al proveedor: vuelve a enviarlo después.`);
+  if (rec.length) m.push(rec.length === 1 ? 'Un producto ya está marcado en Recogida: avisa al chófer.' : `Hay ${rec.length} productos marcados en Recogida: avisa al chófer.`);
+  return m.length ? `<div class="warnbox">⚠ ${esc(m.join(' '))}</div>` : '';
+}
+function exEdicionHTML(p) {
+  const b = exBorr, opt = (arr, v) => arr.map(x => `<option value="${esc(x)}"${x === v ? ' selected' : ''}>${x === 'EK' ? 'EK (piezas)' : esc(x)}</option>`).join('');
+  const gsE = [...new Set([...exGs, ...b.items.map(i => i.g).filter(Boolean)])].sort(), umsE = [...new Set([...exUms, ...b.items.map(i => i.um).filter(Boolean)])];
+  return `<div class="prov-row ex-ficha ex-editando" data-ficha="${esc(p)}"><span class="lbl" style="margin:0">Editando pedido extra</span>`
+    + (b.cliNuevo
+      ? `<div class="ex-cli-ed"><label>Cliente<input class="field" data-exb-cli="nombre" value="${esc(b.nombre)}"></label><label>Nº cliente<input class="field" data-exb-cli="n" inputmode="numeric" value="${esc(b.n)}"></label></div>${b.nOrig && b.n !== b.nOrig ? '<p class="hint" style="margin:0">Al cambiar el número, el cliente vuelve a «Sin asignar» en Clientes.</p>' : ''}`
+      : `<p class="small" style="margin:0"><b>${esc(b.nombre)}${b.n ? ' (' + esc(b.n) + ')' : ''}</b> · cliente del día (su nombre viene del PDF)</p>`)
+    + b.items.map((i, k) => `<div class="ex-ed${i.quitar ? ' quitado' : ''}" data-k="${k}"><div class="ex-ed-r"><b>${esc(i.d || 'Producto nuevo')}</b>${i.quitar ? `<button type="button" class="add-nota" data-exb-deshacer="${k}">Deshacer</button>` : `<button type="button" class="add-nota ex-quitar" data-exb-quitar="${k}">Quitar</button>`}</div>
+      <div class="ex-campos">
+        <label class="ancho">Producto<input class="field" data-exb="d" value="${esc(i.d)}"></label>
+        <label>Almacén<select class="field" data-exb="g"><option value="">Almacén</option>${opt(gsE, i.g)}</select></label>
+        <label>Código<input class="field" data-exb="c" autocapitalize="characters" value="${esc(i.c)}"></label>
+        <label>Cantidad<div class="ex-paso"><button type="button" data-exb-paso="-1" aria-label="Menos">−</button><input data-exb="q" type="number" inputmode="decimal" min="0" step="any" value="${esc(i.q)}" aria-label="Cantidad"><button type="button" data-exb-paso="1" aria-label="Más">+</button></div></label>
+        <label>Unidad<select class="field" data-exb="um">${opt(umsE, i.um || 'UNIDAD')}</select></label>
+      </div></div>`).join('')
+    + `<button type="button" class="btn ghost sm" data-exb-anadir="1">+ Añadir producto</button>${exAvisos(b.items.filter(i => !i.quitar))}
+    <div class="btnrow"><button type="button" class="btn sm" data-exb-guardar="1">✓ Guardar cambios</button><button type="button" class="btn ghost sm" data-exb-cancelar="1">Cancelar</button></div></div>`;
+}
 // Productos conocidos (almacén + código): los de hoy y los de los últimos días cargados.
 function productosConocidos() {
   const m = new Map();
@@ -1371,13 +1403,23 @@ function renderExtras() {
   const gs = [...new Set([...grupos().map(x => x.g), ...dias.flatMap(d => (d.productos || []).map(p => p.g))])].sort();
   ponOpts($('#ex-g'), '<option value="">Almacén</option>' + gs.map(g => `<option value="${esc(g)}">${esc(g)}</option>`).join(''));
   const ums = [...new Set(['UNIDAD', 'EK', ...dia.productos.map(p => p.um || 'UNIDAD')])];
+  exGs = gs; exUms = ums;
+  if (exEdit && !porCli.has(exEdit)) { exEdit = null; exBorr = null; } // lo borró otra persona
+  if (exBorrando && !porCli.has(exBorrando)) exBorrando = null;
+  // Mientras se escribe en el pedido que se edita, no se vuelve a pintar (se perdería el cursor); el borrador ya guarda lo escrito.
+  const foco = document.activeElement;
+  if (exEdit && foco && lista.contains(foco) && foco.matches('input,select,textarea') && foco.closest('.ex-editando')) { exInfo(); return; }
   ponOpts($('#ex-um'), ums.map(u => `<option value="${esc(u)}">${u === 'EK' ? 'EK (piezas)' : esc(u)}</option>`).join(''));
   const fichas = [...porCli.entries()].sort((a, b) => String(a[1][0].nombre).localeCompare(String(b[1][0].nombre))).map(([p, xs]) => {
+    if (exEdit === p) return exEdicionHTML(p);
     const x0 = xs[0], cerrada = exCerradas.has(p);
     const porAlm = new Map(); xs.forEach(x => { if (!porAlm.has(x.g)) porAlm.set(x.g, []); porAlm.get(x.g).push(x); });
     const cuerpo = cerrada ? '' : [...porAlm.entries()].sort((a, b) => a[0].localeCompare(b[0])).map(([g, ys]) => `<div class="ex-alm"><div class="cp-h">${esc(g)}${chofAlm(g) ? ' · ' + esc(nombreDe(chofAlm(g))) : ''}</div>`
-      + ys.map(x => `<div class="ex-li" data-ex="${esc(x.id)}"><span class="code">${esc(x.c)}</span><span class="d">${esc(x.d)}<small>${esc(x.nombre_por || '')}${x.ts ? ' · ' + horaCan(x.ts) : ''}</small></span><input class="ex-q" type="number" inputmode="decimal" min="0" step="any" value="${esc(x.q)}" aria-label="Cantidad de ${esc(x.d)}"><span class="small">${esc(x.um === 'EK' ? 'EK' : x.um || 'UNIDAD')}</span><button type="button" class="add-nota" data-ex-borrar="${esc(x.id)}">Borrar</button></div>`).join('') + '</div>').join('')
-      + `<div class="btnrow"><button type="button" class="btn ghost sm" data-ex-mas="${esc(p)}">+ Añadir producto</button></div>`;
+      // Dos líneas por producto (código y nombre arriba, cantidad debajo): antes la cantidad y «Borrar» se salían por la derecha en el celular.
+      + ys.map(x => { const pr = exProdDia(x); return `<div class="ex-li" data-ex="${esc(x.id)}"><div class="ex-li-t"><span class="code">${esc(x.c)}</span><span class="d">${esc(x.d)}<small>${esc(x.nombre_por || '')}${x.ts ? ' · ' + horaCan(x.ts) : ''}${pr && est(pr) ? ' · ✓ marcado en Recogida' : ''}</small></span></div><span class="ex-cant">${esc(fmtQ(Number(x.q)))} ${esc(x.um === 'EK' ? 'EK' : x.um || 'UNIDAD')}</span></div>`; }).join('') + '</div>').join('')
+      + (exBorrando === p
+        ? `<div class="ex-confirm"><p><b>¿Borrar el pedido extra de ${esc(x0.nombre)}?</b></p><p>${xs.length === 1 ? 'Se quita su producto' : `Se quitan sus ${xs.length} productos`} de Recogida, Reparto y del correo al proveedor. No se puede deshacer.</p>${exAvisos(xs)}<div class="btnrow"><button type="button" class="btn sm ex-rojo-lleno" data-ex-borrar-si="${esc(p)}">Sí, borrar</button><button type="button" class="btn ghost sm" data-ex-borrar-no="1">Cancelar</button></div></div>`
+        : `<div class="btnrow"><button type="button" class="btn ghost sm" data-ex-mas="${esc(p)}">+ Añadir producto</button><button type="button" class="btn ghost sm" data-ex-editar="${esc(p)}">✏️ Editar pedido</button><button type="button" class="btn ghost sm ex-rojo" data-ex-borrar-ped="${esc(p)}">🗑 Borrar pedido</button></div>`);
     return `<div class="prov-row ex-ficha" data-ficha="${esc(p)}"><button type="button" class="ex-cab" data-ex-tog="${esc(p)}" aria-expanded="${!cerrada}"><b>${esc(x0.nombre)}${x0.n ? ' (' + esc(x0.n) + ')' : ''}</b><span class="small">${xs.some(x => x.cliNuevo) ? '<span class="par">cliente nuevo</span> · ' : ''}${xs.length} producto${xs.length === 1 ? '' : 's'} extra · ${[...porAlm.keys()].map(esc).join(', ')}</span><span class="car">▾</span></button>${cuerpo}</div>`;
   });
   lista.innerHTML = fichas.length ? '<div class="prov-list">' + fichas.join('') + '</div>' : '<p class="small" style="margin:0">Hoy no hay extras.</p>';
@@ -1515,14 +1557,40 @@ $('#ex-form').addEventListener('submit', async e => {
   $('#ex-prod').value = ''; exNuevo.prod = false; $('#ex-g').value = ''; $('#ex-c').value = ''; $('#ex-q').value = ''; $('#ex-n').value = '';
   exInfo(); $('#ex-prod').focus();
 });
-$('#ex-lista').addEventListener('change', e => {
-  const i = e.target.closest('.ex-q'); if (!i) return;
-  const id = i.closest('[data-ex]').dataset.ex, q = Number(String(i.value).replace(',', '.'));
-  if (!(q > 0)) { toast('Para quitarlo usa «Borrar»'); renderExtras(); return; }
-  const f = firma();
-  setDoc(doc(db, 'dias', fecha, 'extras', id), { q, nombre_por: f.nombre, uid: f.uid, ts: f.ts }, { merge: true }).then(() => toast('Cantidad cambiada'), errGuardar);
+// Lo que se escribe en el pedido que se edita va al borrador (nada se guarda hasta «Guardar cambios»).
+$('#ex-lista').addEventListener('input', e => {
+  if (!exBorr) return; const t = e.target;
+  if (t.dataset.exbCli) { exBorr[t.dataset.exbCli] = t.value; return; }
+  const box = t.closest('.ex-ed'); if (!box || !t.dataset.exb) return;
+  const it = exBorr.items[+box.dataset.k], f = t.dataset.exb;
+  it[f] = f === 'c' ? t.value.trim().toUpperCase() : t.value;
+  if (f === 'c' || f === 'g') { const pr = productosConocidos().find(x => x.g === it.g && x.c === it.c); if (pr) { it.d = pr.d; it.um = pr.um; const di = box.querySelector('[data-exb="d"]'); if (di) di.value = pr.d; const u = box.querySelector('[data-exb="um"]'); if (u) u.value = pr.um; } }
 });
-$('#ex-lista').addEventListener('click', e => {
+$('#ex-lista').addEventListener('change', e => { if (exBorr && e.target.dataset.exb === 'g') e.target.dispatchEvent(new Event('input', { bubbles: true })); });
+async function exGuardarEdicion() {
+  const b = exBorr, p = exEdit; if (!b || !esOficina() || !fecha) return;
+  const vivos = b.items.filter(i => !i.quitar);
+  if (b.cliNuevo && !String(b.nombre).trim()) { toast('Falta el nombre del cliente'); return; }
+  for (const i of vivos) {
+    const q = Number(String(i.q).replace(',', '.'));
+    if (!String(i.d).trim()) { toast('Hay un producto sin nombre'); return; }
+    if (!i.g) { toast(`Elige el almacén de ${i.d}`); return; }
+    if (!String(i.c).trim()) { toast(`Falta el código de ${i.d}`); return; }
+    if (!(q > 0)) { toast(`La cantidad de ${i.d} tiene que ser mayor que 0`); return; }
+  }
+  if (!vivos.length) { exBorrando = p; exEdit = null; exBorr = null; renderExtras(); toast('Sin productos: ¿borrar el pedido completo?'); return; }
+  const f = firma(), cli = { p, n: b.cliNuevo ? String(b.n).trim() : b.n, nombre: b.cliNuevo ? String(b.nombre).trim() : b.nombre, cliNuevo: !!b.cliNuevo };
+  const ops = b.items.map(i => {
+    if (i.quitar) return i.nuevo ? null : deleteDoc(doc(db, 'dias', fecha, 'extras', i.id));
+    const datos = { g: i.g, c: String(i.c).trim().toUpperCase(), d: String(i.d).trim(), um: i.um || 'UNIDAD', q: Number(String(i.q).replace(',', '.')), ...cli, nombre_por: f.nombre, uid: f.uid, ts: f.ts };
+    const id = i.nuevo ? Date.now().toString(36) + Math.random().toString(36).slice(2, 6) : i.id;
+    return setDoc(doc(db, 'dias', fecha, 'extras', id), datos, i.nuevo ? undefined : { merge: true });
+  }).filter(Boolean);
+  const ok = await Promise.all(ops).then(() => true, x => { errGuardar(x); return false; });
+  if (!ok) return;
+  exEdit = null; exBorr = null; renderExtras(); toast('✓ Cambios guardados');
+}
+$('#ex-lista').addEventListener('click', async e => {
   const tg = e.target.closest('[data-ex-tog]');
   if (tg) { const p = tg.dataset.exTog; if (exCerradas.has(p)) exCerradas.delete(p); else exCerradas.add(p); renderExtras(); return; }
   const mas = e.target.closest('[data-ex-mas]');
@@ -1533,9 +1601,33 @@ $('#ex-lista').addEventListener('click', e => {
     exInfo(); $('#ex-form').scrollIntoView({ behavior: 'smooth', block: 'start' }); $('#ex-prod').focus();
     return;
   }
-  const b = e.target.closest('[data-ex-borrar]'); if (!b) return;
-  const x = extras[b.dataset.exBorrar]; if (!x || !confirm(`¿Borrar el extra de ${x.d} para ${x.nombre}?`)) return;
-  deleteDoc(doc(db, 'dias', fecha, 'extras', b.dataset.exBorrar)).then(() => toast('Extra borrado'), errGuardar);
+  const t = e.target.closest('button'); if (!t) return; const d = t.dataset;
+  if (d.exEditar) {
+    const xs = exDeCli(d.exEditar); if (!xs.length) return; const x0 = xs[0];
+    exEdit = d.exEditar; exBorrando = null;
+    exBorr = { nombre: x0.nombre || '', n: x0.n || '', nOrig: x0.n || '', cliNuevo: xs.some(x => x.cliNuevo), items: xs.map(x => ({ id: x.id, g: x.g, c: x.c, d: x.d, q: x.q, um: x.um || 'UNIDAD' })) };
+    renderExtras(); return;
+  }
+  if (d.exBorrarPed) { exBorrando = d.exBorrarPed; exEdit = null; exBorr = null; renderExtras(); return; }
+  if (d.exBorrarNo) { exBorrando = null; renderExtras(); return; }
+  if (d.exBorrarSi) {
+    const xs = exDeCli(d.exBorrarSi), nom = xs[0] ? xs[0].nombre : ''; if (!xs.length || !esOficina()) return;
+    t.disabled = true;
+    const ok = await Promise.all(xs.map(x => deleteDoc(doc(db, 'dias', fecha, 'extras', x.id)))).then(() => true, x => { errGuardar(x); return false; });
+    t.disabled = false; if (!ok) return;
+    exBorrando = null; renderExtras(); toast(`Pedido extra de ${nom} borrado`); return;
+  }
+  if (!exBorr) return;
+  if (d.exbCancelar) { exEdit = null; exBorr = null; renderExtras(); return; }
+  if (d.exbQuitar) { exBorr.items[+d.exbQuitar].quitar = true; renderExtras(); return; }
+  if (d.exbDeshacer) { exBorr.items[+d.exbDeshacer].quitar = false; renderExtras(); return; }
+  if (d.exbAnadir) { exBorr.items.push({ id: null, nuevo: true, g: '', c: '', d: '', q: 1, um: 'UNIDAD' }); renderExtras(); return; }
+  if (d.exbPaso) {
+    const box = t.closest('.ex-ed'), it = exBorr.items[+box.dataset.k];
+    it.q = Math.max(0, Math.round(((Number(String(it.q).replace(',', '.')) || 0) + Number(d.exbPaso)) * 1000) / 1000);
+    box.querySelector('[data-exb="q"]').value = it.q; return;
+  }
+  if (d.exbGuardar) { t.disabled = true; await exGuardarEdicion(); t.disabled = false; }
 });
 
 /* ================= PEDIDOS A PROVEEDORES (oficina) y ENVÍOS (chóferes) ================= */
