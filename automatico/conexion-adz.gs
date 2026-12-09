@@ -95,6 +95,32 @@ function explorar() {
   console.log('Listo. Hoja de resultados: ' + libro.getUrl());
 }
 
+/**
+ * Paso 6 (fase 2): TODOS los productos, solo con los campos que hacen falta para cruzarlos con la
+ * lista diaria (más rápido que explorar). Deja una hoja nueva «Conexión ADZ · Productos · <fecha>».
+ * Si tarda demasiado, se para a los 5 minutos y lo dice en el resumen.
+ */
+function explorarProductos() {
+  const inicio = Date.now();
+  const hoy = Utilities.formatDate(new Date(), 'Atlantic/Canary', 'dd-MM-yyyy HH:mm');
+  const libro = SpreadsheetApp.create('Conexión ADZ · Productos · ' + hoy);
+  const filas = [['ID', 'CodigoProducto', 'Titulo', 'IDProveedorHabitual', 'NoComprar', 'UnidadMedida', 'UnidadesEnvase']];
+  let page = 1, completo = false;
+  for (; page <= 500; page++) {
+    if (Date.now() - inicio > 5 * 60 * 1000) break;
+    const r = leer_('/iges2api/api/Productos', {
+      fields: 'ID,CodigoProducto,Titulo,IDProveedorHabitual,NoComprar,UnidadMedida,UnidadesEnvase', page: page, limit: POR_PAGINA,
+    });
+    (r.data || []).forEach(x => filas.push([x.ID, x.CodigoProducto, x.Titulo, x.IDProveedorHabitual, x.NoComprar, x.UnidadMedida, x.UnidadesEnvase]));
+    if (!r.pagination || !r.pagination.has_more) { completo = true; break; }
+  }
+  hoja_(libro, 'Productos', filas.map(f => f.map(v => (v === undefined || v === null) ? '' : v)));
+  const res = libro.getSheets()[0];
+  res.setName('Resumen');
+  res.getRange(1, 1, 2, 2).setValues([['Productos leídos', String(filas.length - 1)], ['¿Completo?', completo ? 'Sí' : 'No (se paró por tiempo en la página ' + page + ')']]);
+  console.log('Listo. ' + (filas.length - 1) + ' productos. Hoja: ' + libro.getUrl());
+}
+
 /* ---------- lectura (solo GET) ---------- */
 function leerTabla_(tabla, params, maxPaginas) {
   const todo = [];
