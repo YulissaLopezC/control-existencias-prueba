@@ -338,6 +338,26 @@ small.tag-extra{display:block;padding:0;background:none;font-weight:700}
 .ex-form label{display:grid;gap:4px;font-size:.85rem;font-weight:600;color:var(--muted)}
 .ex-form .field{width:100%;box-sizing:border-box}
 .ex-fila{display:grid;grid-template-columns:repeat(4,1fr);gap:8px}
+/* Extras: búsqueda mientras se escribe (cliente y producto) */
+.ex-campo{display:grid;gap:4px}
+.ex-et{font-size:.85rem;font-weight:600;color:var(--muted)}
+.bus{position:relative}
+.bus .sug{position:absolute;left:0;right:0;top:calc(100% + 4px);z-index:6;background:var(--surface);border:1px solid var(--line);border-radius:10px;box-shadow:0 8px 24px rgba(22,33,43,.18);max-height:320px;overflow-y:auto}
+.sug button{display:grid;grid-template-columns:minmax(0,1fr) auto;gap:2px 8px;width:100%;text-align:left;padding:10px 12px;border:0;border-bottom:1px solid var(--line);background:none;min-height:48px;color:var(--fg)}
+.sug button:last-child{border-bottom:0}
+.sug button[aria-selected="true"],.sug button:hover{background:var(--surface-2)}
+.sug .t{font-weight:600;overflow-wrap:anywhere}
+.sug .s{grid-column:1;font-size:.8rem;color:var(--muted);font-family:var(--f-mono)}
+.sug .g{grid-row:1/3;grid-column:2;align-self:center;font-size:.75rem;font-weight:700;padding:2px 8px;border-radius:999px;background:var(--surface-2);color:var(--muted);white-space:nowrap}
+.sug .g.hoy{background:var(--ok-bg);color:var(--ok)}
+.sug mark{background:var(--rev-box);color:inherit;border-radius:3px}
+.sug .nuevo{background:var(--warn-bg)} .sug .nuevo .t{color:var(--warn)}
+.sug .mas{display:block;padding:8px 12px;font-size:.8rem;color:var(--muted);text-align:center}
+.bus .elegido{display:flex;align-items:center;justify-content:space-between;gap:8px;padding:8px 12px;border:1.5px solid var(--accent);border-radius:8px;background:color-mix(in srgb,var(--accent) 8%,var(--surface))}
+.bus .elegido>span{font-weight:600;color:var(--fg);overflow-wrap:anywhere}
+.bus .elegido small{display:block;font-weight:500;color:var(--muted);font-family:var(--f-mono);font-size:.78rem}
+.bus .elegido button{border:0;background:none;color:var(--accent);font-weight:700;min-height:40px;padding:0 4px;flex:none}
+.bus .nuevo-tag{font-size:.72rem;font-weight:700;color:var(--warn);background:var(--warn-bg);border-radius:999px;padding:1px 7px;margin-left:6px;white-space:nowrap}
 @media (max-width:520px){.ex-fila{grid-template-columns:1fr 1fr}}
 .ex-cab{all:unset;cursor:pointer;display:grid;grid-template-columns:1fr auto;gap:2px 8px;align-items:center}
 .ex-cab .small{grid-column:1;color:var(--muted)}

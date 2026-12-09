@@ -1327,17 +1327,30 @@ function productosConocidos() {
 }
 const optProd = pr => `${pr.d} · ${pr.c} · ${pr.g}`;
 const optCli = c => `${c.nombre} · ${c.n}`;
+// Clientes de días anteriores que hoy no tienen pedido (por número; el nombre, el del día más reciente).
+function clientesOtrosDias() {
+  const hoyN = new Set(clientesDia().map(c => c.n)), m = new Map();
+  dias.filter(d => d.id !== fecha).sort((a, b) => b.id.localeCompare(a.id)).forEach(d => (d.clientes || []).forEach(c => {
+    const n = String(c.n || c.p); if (!n || hoyN.has(n) || m.has(n)) return;
+    m.set(n, { n, nombre: c.nombre || 'Cliente ' + n, otroDia: d.id });
+  }));
+  return [...m.values()];
+}
 function exCliente() {
   const t = $('#ex-cli').value.trim(); if (!t) return null;
   const cs = clientesDia(), mismoNombre = cs.filter(x => sinTildes(x.nombre).trim() === sinTildes(t));
   const c = cs.find(x => optCli(x) === t || x.n === t) || (mismoNombre.length === 1 ? mismoNombre[0] : null);
-  return c ? { existe: true, c } : { existe: false, nombre: t };
+  if (c) return { existe: true, c };
+  const o = clientesOtrosDias().find(x => optCli(x) === t); // de otro día: entra como cliente del día con su número
+  return o ? { existe: false, nombre: o.nombre, n: o.n, otroDia: true } : { existe: false, nombre: t };
 }
 function exInfo() {
   const g = $('#ex-g').value, info = $('#ex-info'), cl = exCliente(), cod = $('#ex-c').value.trim().toUpperCase();
-  $('#ex-n-l').hidden = !cl || cl.existe;
+  $('#ex-n-l').hidden = !cl || cl.existe || !!cl.otroDia;
+  exSync();
   const msgs = [];
-  if (cl && !cl.existe) msgs.push('Cliente nuevo: no está en el día. Saldrá en «Clientes» para que un chófer lo tome.');
+  if (cl && cl.otroDia) msgs.push('Hoy no tiene pedido: se añade al día y saldrá en «Clientes» para que un chófer lo tome.');
+  else if (cl && !cl.existe) msgs.push('Cliente nuevo: no está en el día. Saldrá en «Clientes» para que un chófer lo tome.');
   const pr = dia && g && cod ? dia.productos.find(i => i.g === g && i.c === cod) : null;
   if (pr) {
     const a = cl && cl.existe ? pr.a.find(x => cl.c.pedidos.includes(x.p)) : null;
@@ -1357,8 +1370,6 @@ function renderExtras() {
   if (!dia) { lista.innerHTML = ''; return; }
   const gs = [...new Set([...grupos().map(x => x.g), ...dias.flatMap(d => (d.productos || []).map(p => p.g))])].sort();
   ponOpts($('#ex-g'), '<option value="">Almacén</option>' + gs.map(g => `<option value="${esc(g)}">${esc(g)}</option>`).join(''));
-  ponOpts($('#ex-clis'), clientesDia().map(c => `<option value="${esc(optCli(c))}"></option>`).join(''));
-  ponOpts($('#ex-prods'), productosConocidos().map(pr => `<option value="${esc(optProd(pr))}"></option>`).join(''));
   const ums = [...new Set(['UNIDAD', 'EK', ...dia.productos.map(p => p.um || 'UNIDAD')])];
   ponOpts($('#ex-um'), ums.map(u => `<option value="${esc(u)}">${u === 'EK' ? 'EK (piezas)' : esc(u)}</option>`).join(''));
   const fichas = [...porCli.entries()].sort((a, b) => String(a[1][0].nombre).localeCompare(String(b[1][0].nombre))).map(([p, xs]) => {
@@ -1372,15 +1383,108 @@ function renderExtras() {
   lista.innerHTML = fichas.length ? '<div class="prov-list">' + fichas.join('') + '</div>' : '<p class="small" style="margin:0">Hoy no hay extras.</p>';
   exInfo();
 }
-$('#ex-cli').addEventListener('input', exInfo);
+/* Búsqueda mientras se escribe (cliente y producto): lista propia bajo el campo, en lugar de <datalist>,
+   que en el iPhone casi no se ve y solo encuentra el texto escrito tal cual. Busca por palabras, sin tildes,
+   en cualquier orden. Lo elegido queda en un recuadro con «Cambiar»; el valor sigue en el input (oculto),
+   con el mismo formato de antes (optCli / optProd), así que el resto del formulario no cambia. */
+const EX_MAX = 8;
+const exNuevo = { cli: false, prod: false }; // se eligió «＋ … nuevo» (el texto no está en la lista)
+const exResaltar = (txt, ps) => {
+  const t = String(txt), n = sinTildes(t), on = new Array(t.length).fill(false);
+  if (n.length === t.length) ps.forEach(p => { let i = n.indexOf(p); while (p && i > -1) { for (let k = i; k < i + p.length; k++) on[k] = true; i = n.indexOf(p, i + 1); } });
+  let o = '', d = false;
+  [...t].forEach((ch, i) => { if (on[i] !== d) { o += on[i] ? '<mark>' : '</mark>'; d = on[i]; } o += esc(ch); });
+  return o + (d ? '</mark>' : '');
+};
+function exBuscar(items, q, campos) {
+  const ps = sinTildes(q).split(/\s+/).filter(Boolean); if (!ps.length) return { ps, res: [] };
+  const res = items.map(it => {
+    const ts = campos(it).map(x => sinTildes(x)), todo = ts.join(' ');
+    if (!ps.every(p => todo.includes(p))) return null;
+    let pts = it.hoy ? 5 : 0;
+    ts.forEach(t => { if (t === ps.join(' ')) pts += 100; if (t.startsWith(ps[0])) pts += 20; if (t.split(/[\s\-·.\/]+/).some(w => w.startsWith(ps[0]))) pts += 8; });
+    return { it, pts };
+  }).filter(Boolean).sort((a, b) => b.pts - a.pts || String(campos(a.it)[0]).localeCompare(String(campos(b.it)[0])));
+  return { ps, res };
+}
+const EXB = {
+  cli: {
+    inp: () => $('#ex-cli'), caja: () => $('#ex-cli-s'), eleg: () => $('#ex-cli-b .elegido'),
+    items: () => [...clientesDia().map(c => ({ ...c, hoy: true })), ...clientesOtrosDias()],
+    campos: c => [c.nombre, c.n], valor: optCli, nuevo: 'Cliente nuevo', nuevoSub: 'No está en el día: saldrá en «Clientes» para que un chófer lo tome',
+    fila: (c, ps) => `<span class="t">${exResaltar(c.nombre, ps)}</span><span class="s">Cliente ${exResaltar(c.n, ps)}</span>${c.hoy ? '' : `<span class="g">otro día · ${esc(fmtF(c.otroDia))}</span>`}`,
+    // Solo cuenta como elegido lo que se tocó en la lista (texto con el formato exacto), no lo que se va escribiendo:
+    // así escribir «105» no se queda en el cliente 105 si se buscaba el 1050.
+    actual: () => {
+      const t = $('#ex-cli').value.trim(), c = clientesDia().find(x => optCli(x) === t);
+      if (c) return { t: c.nombre, s: 'Cliente ' + c.n };
+      const cl = exCliente();
+      return cl && cl.otroDia ? { t: cl.nombre, s: 'Cliente ' + cl.n, tag: 'hoy sin pedido' } : exNuevo.cli ? { t, s: 'Cliente nuevo', tag: 'nuevo' } : null;
+    },
+    alElegir: () => setTimeout(() => { if (!$('#ex-prod').hidden) $('#ex-prod').focus(); }, 0)
+  },
+  prod: {
+    inp: () => $('#ex-prod'), caja: () => $('#ex-prod-s'), eleg: () => $('#ex-prod-b .elegido'),
+    items: () => { const hoyK = new Set(dia ? dia.productos.map(p => p.g + '|' + p.c) : []); return productosConocidos().map(p => ({ ...p, hoy: hoyK.has(p.g + '|' + p.c) })); },
+    campos: p => [p.d, p.c], valor: optProd, nuevo: 'Producto nuevo', nuevoSub: 'Elige tú el almacén y escribe el código',
+    fila: (p, ps) => `<span class="t">${exResaltar(p.d, ps)}</span><span class="s">${exResaltar(p.c, ps)} · ${esc(p.g)}</span><span class="g${p.hoy ? ' hoy' : ''}">${esc(p.g)}${p.hoy ? ' · hoy' : ''}</span>`,
+    actual: () => { const t = $('#ex-prod').value.trim(); if (!t) return null; const pr = productosConocidos().find(x => optProd(x) === t); return pr ? { t: pr.d, s: `${pr.c} · ${pr.g}` } : exNuevo.prod ? { t, s: 'Producto nuevo', tag: 'nuevo' } : null; },
+    alElegir: it => {
+      if (it.nuevo) { $('#ex-g').value = ''; $('#ex-c').value = ''; setTimeout(() => $('#ex-g').focus(), 0); }
+      else { $('#ex-g').value = it.g; $('#ex-c').value = it.c; $('#ex-um').value = it.um; setTimeout(() => $('#ex-q').focus(), 0); }
+    }
+  }
+};
+const exLista = { cli: [], prod: [] }, exSel = { cli: -1, prod: -1 };
+// Muestra el recuadro «elegido» o el campo de búsqueda, según lo que haya en el input.
+function exSync() {
+  ['cli', 'prod'].forEach(k => {
+    const B = EXB[k], a = B.inp().value.trim() ? B.actual() : null, el = B.eleg();
+    if (!a) exNuevo[k] = false;
+    B.inp().hidden = !!a; el.hidden = !a;
+    if (a) { el.innerHTML = `<span>${esc(a.t)}${a.tag ? `<span class="nuevo-tag">${esc(a.tag)}</span>` : ''}<small>${esc(a.s)}</small></span><button type="button" data-ex-cambiar="${k}">Cambiar</button>`; exCerrar(k); }
+  });
+}
+function exCerrar(k) { const c = EXB[k].caja(); c.hidden = true; EXB[k].inp().setAttribute('aria-expanded', 'false'); exLista[k] = []; }
+function exSugerir(k) {
+  const B = EXB[k], q = B.inp().value.trim(), c = B.caja();
+  exNuevo[k] = false;
+  if (!q) { exCerrar(k); return; }
+  const { ps, res } = exBuscar(B.items(), q, B.campos);
+  exLista[k] = [...res.slice(0, EX_MAX).map(r => r.it), { nuevo: true, texto: q }]; exSel[k] = -1;
+  c.innerHTML = exLista[k].map((it, i) => it.nuevo
+    ? `<button type="button" class="nuevo" role="option" data-i="${i}"><span class="t">＋ ${esc(B.nuevo)} «${esc(it.texto)}»</span><span class="s">${esc(B.nuevoSub)}</span></button>`
+    : `<button type="button" role="option" data-i="${i}">${B.fila(it, ps)}</button>`).join('')
+    + (res.length > EX_MAX ? `<span class="mas">Hay ${res.length - EX_MAX} más: sigue escribiendo para afinar</span>` : '');
+  c.hidden = false; B.inp().setAttribute('aria-expanded', 'true');
+}
+function exElegir(k, it) {
+  const B = EXB[k];
+  B.inp().value = it.nuevo ? it.texto : B.valor(it); exNuevo[k] = !!it.nuevo;
+  exCerrar(k); B.alElegir(it); exInfo();
+}
+['cli', 'prod'].forEach(k => {
+  const B = EXB[k], inp = B.inp(), caja = B.caja();
+  inp.addEventListener('input', () => { exSugerir(k); exInfo(); });
+  inp.addEventListener('focus', () => exSugerir(k));
+  inp.addEventListener('blur', () => setTimeout(() => exCerrar(k), 150));
+  inp.addEventListener('keydown', e => {
+    const L = exLista[k];
+    if ((e.key === 'ArrowDown' || e.key === 'ArrowUp') && L.length) { e.preventDefault(); exSel[k] = (exSel[k] + (e.key === 'ArrowDown' ? 1 : -1) + L.length) % L.length; caja.querySelectorAll('[data-i]').forEach(b => b.setAttribute('aria-selected', String(+b.dataset.i === exSel[k]))); }
+    else if (e.key === 'Enter' && L.length) { e.preventDefault(); exElegir(k, L[Math.max(exSel[k], 0)]); }
+    else if (e.key === 'Escape') exCerrar(k);
+  });
+  // pointerdown (no click) para que el toque no cierre la lista antes de elegir
+  caja.addEventListener('pointerdown', e => { const b = e.target.closest('[data-i]'); if (b) { e.preventDefault(); exElegir(k, exLista[k][+b.dataset.i]); } });
+  B.eleg().addEventListener('click', e => {
+    if (!e.target.closest('[data-ex-cambiar]')) return;
+    inp.value = ''; exNuevo[k] = false;
+    if (k === 'prod') { $('#ex-g').value = ''; $('#ex-c').value = ''; }
+    exInfo(); inp.focus();
+  });
+});
 $('#ex-c').addEventListener('input', exInfo);
 $('#ex-g').addEventListener('change', exInfo);
-$('#ex-prod').addEventListener('input', () => {
-  const t = $('#ex-prod').value.trim();
-  const pr = productosConocidos().find(x => optProd(x) === t);
-  if (pr) { $('#ex-g').value = pr.g; $('#ex-c').value = pr.c; $('#ex-um').value = pr.um; $('#ex-q').focus(); }
-  exInfo();
-});
 $('#ex-form').addEventListener('submit', async e => {
   e.preventDefault();
   if (!esOficina() || !fecha) return;
@@ -1395,7 +1499,7 @@ $('#ex-form').addEventListener('submit', async e => {
   let datosCli;
   if (cl.existe) datosCli = { p: cl.c.pedidos[0], n: cl.c.n, nombre: cl.c.nombre, cliNuevo: false };
   else {
-    const n = $('#ex-n').value.trim();
+    const n = cl.otroDia ? cl.n : $('#ex-n').value.trim();
     const yaEsta = n && clientesDia().find(x => x.n === n);
     datosCli = yaEsta ? { p: yaEsta.pedidos[0], n: yaEsta.n, nombre: yaEsta.nombre, cliNuevo: false }
       : { p: 'EX-' + (n ? keyOf(n) : exClave(cl.nombre)), n: n || '', nombre: cl.nombre, cliNuevo: true };
@@ -1407,8 +1511,8 @@ $('#ex-form').addEventListener('submit', async e => {
   toast(envios[g] ? `Añadido. El pedido de ${g} ya se envió: vuelve a enviarlo` : `Añadido: ${fmtQ(q)} ${d} (${g}) para ${datosCli.nombre}`);
   exCerradas.delete(datosCli.p);
   // El cliente queda escrito, para seguir añadiéndole productos.
-  $('#ex-cli').value = optCli({ nombre: datosCli.nombre, n: datosCli.n || datosCli.p });
-  $('#ex-prod').value = ''; $('#ex-g').value = ''; $('#ex-c').value = ''; $('#ex-q').value = ''; $('#ex-n').value = '';
+  $('#ex-cli').value = optCli({ nombre: datosCli.nombre, n: datosCli.n || datosCli.p }); exNuevo.cli = true; // sigue elegido aunque aún no esté en el día
+  $('#ex-prod').value = ''; exNuevo.prod = false; $('#ex-g').value = ''; $('#ex-c').value = ''; $('#ex-q').value = ''; $('#ex-n').value = '';
   exInfo(); $('#ex-prod').focus();
 });
 $('#ex-lista').addEventListener('change', e => {
@@ -1424,8 +1528,8 @@ $('#ex-lista').addEventListener('click', e => {
   const mas = e.target.closest('[data-ex-mas]');
   if (mas) {
     const x = Object.values(extras).find(y => y.p === mas.dataset.exMas); if (!x) return;
-    $('#ex-cli').value = optCli({ nombre: x.nombre, n: x.n || x.p });
-    $('#ex-prod').value = ''; $('#ex-g').value = ''; $('#ex-c').value = ''; $('#ex-q').value = '';
+    $('#ex-cli').value = optCli({ nombre: x.nombre, n: x.n || x.p }); exNuevo.cli = true;
+    $('#ex-prod').value = ''; exNuevo.prod = false; $('#ex-g').value = ''; $('#ex-c').value = ''; $('#ex-q').value = '';
     exInfo(); $('#ex-form').scrollIntoView({ behavior: 'smooth', block: 'start' }); $('#ex-prod').focus();
     return;
   }
