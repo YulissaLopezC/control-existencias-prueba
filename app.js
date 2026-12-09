@@ -36,6 +36,16 @@ let prioridad = {};
 let subsDia = [];
 let cliBy = {}, nDe = {}; // pedido → cliente;  pedido → número de cliente
 const filtro = { 1: 'todos', 2: 'todos', 3: 'sin' }, busq = { 1: '', 2: '', 3: '' };
+// 2 Clientes: filtro[3] es 'todos', 'sin' (sin asignar) o el uid de un chófer (también Urgente); prio3 se suma encima.
+// Oficina empieza en «Sin asignar»; cada chófer, en lo último que eligió en ese móvil (la primera vez, sus clientes).
+let prio3 = false;
+const CLAVE_F3 = 'clientes-filtro-';
+function filtroInicial3() {
+  if (!esChofer()) return 'sin';
+  let g = null; try { g = localStorage.getItem(CLAVE_F3 + yo.uid); } catch (x) { /* */ }
+  return g || yo.uid; // si ese chófer ya no existe, renderClientes vuelve a «Todos»
+}
+function guardarFiltro3() { if (esChofer()) try { localStorage.setItem(CLAVE_F3 + yo.uid, filtro[3]); } catch (x) { /* */ } }
 const ambito = { 1: 'mios', 2: 'mios' };
 const esOficina = () => !!yo && yo.rol === 'oficina';
 const esChofer = () => !!yo && yo.rol === 'chofer';
@@ -263,7 +273,7 @@ function resolverYo() {
   yoUid = yo ? yo.uid : null;
   $('#yo').hidden = !yo;
   $('#yo').innerHTML = yo ? `${chipChof(yo.uid, yo.nombre)} <button type="button" class="add-nota" id="salir">Salir</button>` : '';
-  if (yo && antes !== yoUid) { ambito[1] = esChofer() ? 'mios' : 'todos'; ambito[2] = esChofer() ? 'mios' : 'todos'; filtro[3] = 'sin'; syncSeg(); }
+  if (yo && antes !== yoUid) { ambito[1] = esChofer() ? 'mios' : 'todos'; ambito[2] = esChofer() ? 'mios' : 'todos'; filtro[3] = filtroInicial3(); prio3 = false; syncSeg(); }
   if (antes !== yoUid && veh) veh.reiniciarVehiculos(); // Vehículos se vuelve a conectar con la sesión nueva
   if (antes !== yoUid && alm) alm.reiniciarAlmacen();
   if (antes !== yoUid) { suscribirRegistro(); suscribirPedidos(); if (!yo) { elegido = null; $('#pin-form').hidden = true; $('#quien').hidden = false; } route(); buildRecogida(); buildReparto(); refreshAll(); }
@@ -278,7 +288,7 @@ function resolverYo() {
 document.addEventListener('click', e => { if (e.target.id === 'salir') signOut(auth); });
 function syncSeg() {
   document.querySelectorAll('.seg').forEach(g => { const n = g.dataset.ambito; g.querySelectorAll('button').forEach(b => b.setAttribute('aria-pressed', String(b.dataset.v === ambito[n]))); });
-  document.querySelectorAll('.chips[data-for="3"] .chip').forEach(b => b.setAttribute('aria-pressed', String(b.dataset.f === filtro[3])));
+  $('#prio3').setAttribute('aria-pressed', String(prio3));
 }
 
 /* ================= almacenes (proveedores) y clientes por chófer ================= */
@@ -532,8 +542,8 @@ function productosClienteHTML(c) {
   return `<div class="cli-prods">${gs.join('') || '<p class="hint">Este cliente no tiene productos.</p>'}</div>`;
 }
 function renderClientes() {
-  const root = $('#lista3'), cont = $('#cuenta-chof');
-  if (!dia) { root.innerHTML = emptyHTML(); cont.hidden = true; return; }
+  const root = $('#lista3'), cont = $('#cuenta-chof'), banda = $('#filtrando3');
+  if (!dia) { root.innerHTML = emptyHTML(); cont.hidden = true; banda.hidden = true; return; }
   const cls = clientesDia();
   const lineasDe = c => dia.productos.reduce((s, pr) => s + pr.a.filter(a => c.pedidos.includes(a.p)).length, 0);
   const almsDe = c => [...new Set(dia.productos.filter(pr => pr.a.some(a => c.pedidos.includes(a.p))).map(pr => pr.g))];
@@ -541,18 +551,37 @@ function renderClientes() {
   const cuenta = {}; let sin = 0;
   cls.forEach(c => { const ch = chofCli(c.n); if (ch) cuenta[ch] = (cuenta[ch] || 0) + 1; else sin++; });
   cont.hidden = false;
-  cont.innerHTML = `<span class="lbl">Clientes del día · ${cls.length}</span><div class="cuenta">${choferes().map(ch => `<span>${chipChof(ch.uid)} <b>${cuenta[ch.uid] || 0}</b></span>`).join('')}<span>${chipChof(null)} <b class="${sin ? 'no' : ''}">${sin}</b></span></div>`;
+  // Si el chófer elegido ya no existe (borrado de la lista de usuarios), se vuelve a «Todos».
+  if (!['todos', 'sin'].includes(filtro[3]) && choferes().length && !choferes().some(ch => ch.uid === filtro[3])) filtro[3] = 'todos';
+  const f = filtro[3], esYo = uid => esChofer() && yo && uid === yo.uid;
+  const nomF = uid => nombreDe(uid) + (esYo(uid) ? ' (tú)' : '');
+  const boton = (key, txt, n, cls, color) => `<button type="button" class="cb${cls ? ' ' + cls : ''}" data-f3="${esc(key)}" aria-pressed="${f === key}"${color ? ` style="--c:${esc(color)}"` : ''}>${key === 'todos' ? '' : '<i></i>'}${esc(txt)} <b${key === 'sin' && n ? ' class="no"' : ''}>${n}</b></button>`;
+  const lista = choferes().slice().sort((a, b) => (esYo(b.uid) ? 1 : 0) - (esYo(a.uid) ? 1 : 0)); // el chófer, el primero
+  cont.innerHTML = `<span class="lbl">Clientes del día · ${cls.length}</span><div class="cuenta-b" role="group" aria-label="Ver clientes de">`
+    + boton('todos', 'Todos', cls.length, 'todos')
+    + lista.map(ch => boton(ch.uid, nomF(ch.uid), cuenta[ch.uid] || 0, esUrgente(ch.uid) ? 'urgente' : '', colorDe(ch.uid))).join('')
+    + boton('sin', 'Sin asignar', sin, 'sin') + '</div>';
   const urg = cuenta[URGENTE_UID] || 0;
   $('#aviso-urgente').hidden = !urg;
-  if (urg) $('#aviso-urgente').innerHTML = `🚨 Hay <b>${urg}</b> cliente${urg === 1 ? '' : 's'} en <b>Urgente</b> esperando que alguien lo${urg === 1 ? '' : 's'} tome. ${esChofer() ? 'Toca «Urgente» abajo.' : ''}`;
-  const q = busq[3].toLowerCase(), f = filtro[3];
+  if (urg) $('#aviso-urgente').innerHTML = `🚨 Hay <b>${urg}</b> cliente${urg === 1 ? '' : 's'} en <b>Urgente</b> esperando que alguien lo${urg === 1 ? '' : 's'} tome. ${esChofer() ? 'Toca «🚨 Urgente» arriba.' : ''}`;
+  const q = busq[3].toLowerCase();
   const vis = cls.filter(c => {
     const ch = chofCli(c.n);
-    const okF = f === 'todos' || (f === 'sin' && !ch) || (f === 'mios' && yo && ch === yo.uid) || (f === 'urgente' && esUrgente(ch)) || (f === 'prio' && !!estadoPrio(c.n));
+    const okF = (f === 'todos' || (f === 'sin' ? !ch : ch === f)) && (!prio3 || !!estadoPrio(c.n));
     const okQ = !q || c.nombre.toLowerCase().includes(q) || c.n.includes(q) || c.pedidos.some(p => p.includes(q));
     return okF && okQ;
   }).sort((a, b) => (esPrio(b.n) ? 1 : 0) - (esPrio(a.n) ? 1 : 0)); // los prioritarios, arriba
-  if (!vis.length) { root.innerHTML = `<div class="empty"><p>${f === 'sin' ? '✓ Todos los clientes tienen chófer.' : f === 'mios' ? 'Todavía no has tomado clientes. Ve a «Sin asignar» y toca «Lo llevo yo».' : f === 'urgente' ? 'No hay nadie en Urgente ahora mismo.' : 'No hay clientes que coincidan.'}</p></div>`; return; }
+  const nomSel = f === 'sin' ? 'Sin asignar' : f === 'todos' ? '' : nomF(f);
+  banda.hidden = f === 'todos';
+  banda.innerHTML = f === 'todos' ? '' : `<div class="filtrando" style="--c:${f === 'sin' ? 'var(--muted)' : esc(colorDe(f))}"><span>Mostrando: <b>${esc(nomSel)}</b>${prio3 ? ' · ⚡ Prioridad' : ''} · ${vis.length} cliente${vis.length === 1 ? '' : 's'}</span><button type="button" data-f3="todos">✕ Ver todos</button></div>`;
+  if (!vis.length) {
+    const msg = q || prio3 ? 'No hay clientes que coincidan.'
+      : f === 'sin' ? '✓ Todos los clientes tienen chófer.'
+      : esUrgente(f) ? 'No hay nadie en Urgente ahora mismo.'
+      : esYo(f) ? 'Todavía no has tomado clientes. Toca «Sin asignar» arriba y luego «Lo llevo yo».'
+      : f === 'todos' ? 'No hay clientes que coincidan.' : `${nombreDe(f)} no tiene clientes hoy.`;
+    root.innerHTML = `<div class="empty"><p>${esc(msg)}</p></div>`; return;
+  }
   const opts = (sel, txt) => `<option value="">${txt}</option>` + choferes().filter(ch => ch.uid !== sel).map(ch => `<option value="${esc(ch.uid)}">${esc(ch.nombre)}</option>`).join('');
   root.innerHTML = vis.map(c => {
     const ch = chofCli(c.n), mio = yo && ch === yo.uid, alms = almsDe(c);
@@ -586,6 +615,15 @@ function renderClientes() {
     </article>`;
   }).join('');
 }
+// Botones de la tarjeta «Clientes del día» y «✕ Ver todos»: un solo filtro a la vez (más ⚡ Prioridad encima).
+function elegirFiltro3(e) {
+  const b = e.target.closest('[data-f3]'); if (!b) return;
+  filtro[3] = filtro[3] === b.dataset.f3 ? 'todos' : b.dataset.f3; // tocar el elegido otra vez quita el filtro
+  guardarFiltro3(); renderClientes();
+}
+$('#cuenta-chof').addEventListener('click', elegirFiltro3);
+$('#filtrando3').addEventListener('click', elegirFiltro3);
+$('#prio3').addEventListener('click', () => { prio3 = !prio3; syncSeg(); renderClientes(); });
 async function asignarCliente(n, para, { soloSiLibre = false } = {}) {
   const ref = doc(db, 'dias', fecha, 'asignaciones', String(n));
   try {
@@ -964,7 +1002,7 @@ function programarSiguiente(n, g) {
 }
 
 /* ================= filtros y búsqueda ================= */
-document.querySelectorAll('.chips').forEach(g => g.addEventListener('click', e => {
+document.querySelectorAll('.chips[data-for]').forEach(g => g.addEventListener('click', e => {
   const b = e.target.closest('.chip'); if (!b) return; const n = g.dataset.for;
   filtro[n] = b.dataset.f; g.querySelectorAll('.chip').forEach(x => x.setAttribute('aria-pressed', String(x === b)));
   n === '1' ? refreshRecogida() : n === '2' ? refreshReparto() : renderClientes();
