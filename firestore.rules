@@ -97,6 +97,20 @@ service cloud.firestore {
       // Las ven quienes entran. Desde el 03/12/2026 confirma (crea) cualquier chófer u oficina, a su nombre
       // (uid = quien confirma; queda guardado para control), con la firma del cliente (obligatoria). Solo oficina
       // corrige o deshace (deshacer = estado 'deshecha', no se borra). Tras deshacerla, cualquiera puede volver a confirmarla.
+      // Cierre de caja (09/12/2026), uno por chófer: dias/{fecha}/cierres/{uid del chófer}.
+      // Oficina ve y valida todos (y puede reabrirlos). Cada chófer ve solo el suyo y solo escribe su recuento
+      // («enviado») mientras oficina no lo haya validado (no puede poner «val»).
+      match /cierres/{uid} {
+        allow read: if esOficina() || (conSesion() && request.auth.uid == uid);
+        allow create, update: if exists(/databases/$(database)/documents/dias/$(fecha))
+          && (esOficina()
+            || (conSesion() && request.auth.uid == uid
+              && (resource == null || resource.data.get('val', null) == null)
+              && request.resource.data.get('val', null) == null
+              && request.resource.data.chofer == uid));
+        allow delete: if false;
+      }
+
       match /entregas/{n} {
         allow read: if conSesion();
         allow create: if conSesion()

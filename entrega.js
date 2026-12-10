@@ -515,6 +515,8 @@ async function armarPdf(pags) {
   add(`trailer\n<< /Size ${total} /Root 1 0 R >>\nstartxref\n${xref}\n%%EOF\n`);
   return { blob: new Blob(partes, { type: 'application/pdf' }), pags: urls };
 }
+// Informe A4 de texto (lo usa el cierre de caja): dibujar(L) escribe con L.texto, L.fila, L.raya y L.hueco.
+export async function pdfInforme(dibujar) { const L = maqueta(210, 297, { t: 14, r: 14, b: 14, l: 14 }); dibujar(L); return armarPdf(aCanvas(L)); }
 const limpio = t => String(t || '').normalize('NFD').replace(/[̀-ͯ]/g, '').replace(/[^A-Za-z0-9]+/g, '-').replace(/^-+|-+$/g, '').slice(0, 40);
 async function generarPdf(copias) {
   preguntar('<p><b>Generando PDF…</b></p><p class="ent-hint">Un momento.</p>', null);

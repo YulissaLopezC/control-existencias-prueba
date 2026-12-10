@@ -73,6 +73,19 @@ function cargarAlbaran() {
 const verAlbaran = g => esDev() || esOficina() || (esChofer() && chofAlm(g) === yo.uid);
 // Vehículos: oficina ve todos; cada chófer elige el vehículo que lleva hoy y solo ve ese.
 // vehiculos.js solo se descarga cuando alguien lo abre.
+// Cierre de reparto y caja (pestaña «Caja», cierre.js): oficina ve todos; cada chófer, solo el suyo.
+let caja = null, cajaCargando = null;
+function conCaja(fn) {
+  if (!yo) return;
+  if (caja) { fn(caja); return; }
+  if (!cajaCargando) cajaCargando = import('./cierre.js?v=1').then(m => {
+    m.initCierre({ yo: () => yo, esOficina: () => esOficina(), fecha: () => fecha, entregas: () => entregas, clientes: () => clientesDia(), chofCli, choferes, esUrgente, nombreDe, colorDe, entregaHecha,
+      firma, toast: t => toast(t), refrescar: () => { if (vista() === 'caja') renderCajaV(); } });
+    m.eventosCaja($('#caja')); caja = m; return m; })
+    .catch(e => { console.error('cierre.js', e); cajaCargando = null; toast('No se pudo abrir el cierre de caja'); });
+  cajaCargando.then(m => m && fn(m));
+}
+function renderCajaV(desdeFuera) { conCaja(m => { if (desdeFuera && m.escribiendo($('#caja'))) return; m.renderCaja($('#caja')); }); }
 let veh = null, vehCargando = null;
 function conVehiculos(fn) {
   if (!yo) return;
@@ -165,7 +178,7 @@ function abrirEntregaCli(n) {
       toast('Entrega deshecha: el cliente vuelve a pendiente');
     },
   };
-  if (!entCargando) entCargando = import('./entrega.js?v=8');
+  if (!entCargando) entCargando = import('./entrega.js?v=9');
   entCargando.then(m => m.abrirEntrega(datos, opciones))
     .catch(e => { console.error('entrega.js', e); entCargando = null; toast('No se pudo abrir la confirmación de entrega'); });
 }
@@ -183,7 +196,7 @@ function errGuardar(e) { console.error(e); toast(e && e.code === 'permission-den
 function errConexion(e) { console.error(e); toast('No se pudo conectar con la base de datos'); }
 
 /* ================= vistas ================= */
-const VISTAS = ['login', 'recogida', 'clientes', 'reparto', 'traspasos', 'resumen', 'envios', 'oficina', 'vehiculos', 'almacen'];
+const VISTAS = ['login', 'recogida', 'clientes', 'reparto', 'traspasos', 'resumen', 'envios', 'oficina', 'vehiculos', 'almacen', 'caja'];
 // Entrada con vehículo: tras el PIN, el chófer sin vehículo hoy (y sin «Hoy no llevo vehículo») pasa por
 // «¿Qué vehículo llevas hoy?» antes de ver la app. Se comprueba una vez por sesión.
 let pideVeh = false, vehRevisado = null;
@@ -221,7 +234,7 @@ $('#tabs-der').addEventListener('click', () => $('#tabs').scrollBy({ left: $('#t
 function route() {
   const v = vista();
   VISTAS.forEach(n => { $('#v-' + n).hidden = n !== v; const t = $('#t-' + n); if (t) { if (n === v) t.setAttribute('aria-current', 'page'); else t.removeAttribute('aria-current'); } });
-  $('#tabs').hidden = !yo || pideVeh; $('#t-oficina').hidden = !esOficina(); $('#t-envios').hidden = !esChofer(); $('#t-vehiculos').hidden = !yo; $('#t-almacen').hidden = !verAlmacen();
+  $('#tabs').hidden = !yo || pideVeh; $('#t-oficina').hidden = !esOficina(); $('#t-envios').hidden = !esChofer(); $('#t-vehiculos').hidden = !yo; $('#t-almacen').hidden = !verAlmacen(); $('#t-caja').hidden = !yo;
   verTabActiva();
   $('#bar').hidden = pideVeh || !(v === 'recogida' || v === 'reparto');
   if (v === 'resumen') renderResumen();
@@ -231,6 +244,7 @@ function route() {
   if (v === 'vehiculos') conVehiculos(m => m.renderVista($('#vehiculos'), pideVeh ? { entrada: finEntradaVeh } : null));
   if (v === 'almacen') conAlmacen(m => m.renderAlmacen($('#almacen')));
   if (v === 'envios') renderEnvios();
+  if (v === 'caja') renderCajaV();
   renderStats();
   window.scrollTo(0, 0);
 }
@@ -1818,6 +1832,7 @@ function refreshAll() {
   refreshRecogida(); refreshReparto(); renderStats();
   const v = vista();
   if (v === 'resumen') renderResumen(); if (v === 'clientes') renderClientes(); if (v === 'traspasos') renderTraspasos(); if (v === 'oficina') renderOficina();
+  if (v === 'caja') renderCajaV(true); // no se repinta mientras se escribe el recuento
   renderEnvios(); // también pone al día el contador de la pestaña
 }
 
