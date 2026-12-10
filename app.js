@@ -105,7 +105,21 @@ function suscribirEntregas() {
 const entregaHecha = n => { const e = entregas[String(n)]; return e && e.estado !== 'deshecha' ? e : null; };
 // ¿La confirmó otro chófer distinto del que lleva el cliente? (para control de oficina)
 const entOtro = e => !!(e && e.choferUid && e.uid && e.uid !== e.choferUid && !esUrgente(e.choferUid));
-const PAGO_N = { efectivo: 'Efectivo', talon: 'Talón', datafono: 'Datáfono', firma: 'Firma' };
+const PAGO_N = { efectivo: 'Efectivo', talon: 'Talón', datafono: 'Datáfono', transferencia: 'Transferencia', firma: 'Firma' };
+// Factura e importe de la entrega (desde el 09/12/2026): «Factura H5956 · 122,00 €».
+const facTxt = e => !e ? '' : [e.factura && 'Factura ' + e.factura, Number.isFinite(e.importe) && e.importe > 0 && e.importe.toLocaleString('es-ES', { minimumFractionDigits: 2, maximumFractionDigits: 2 }) + ' €'].filter(Boolean).join(' · ');
+// Fotos de justificantes de cobro (datáfono, talón): van a Drive con el mismo script de Google (acción «cobro»).
+const SCRIPT_URL = 'https://script.google.com/macros/s/AKfycbwVvZly3YpUWv5W-vFE8PZT1y0Pf2zZhLpNcDmPLLlMcg0gnNpzDDE_ln-dB0tuGQA/exec';
+async function subirCobro(blob, tipo, factura, cliente, n) {
+  if (MODO !== 'real') return { id: 'prueba-' + Date.now().toString(36), nombre: `${factura}_${tipo}.jpg` }; // en pruebas no se sube
+  const user = auth.currentUser; if (!user) throw new Error('Tienes que entrar con tu usuario.');
+  const token = await user.getIdToken();
+  const b64 = await new Promise((ok, ko) => { const r = new FileReader(); r.onload = () => ok(String(r.result).split(',')[1]); r.onerror = ko; r.readAsDataURL(blob); });
+  const r = await fetch(SCRIPT_URL, { method: 'POST', body: JSON.stringify({ token, accion: 'cobro', fecha, factura, tipo, cliente, n, chofer: yo ? yo.nombre : '', archivos: [{ b64, mime: 'image/jpeg' }] }) });
+  const res = await r.json().catch(() => ({ ok: false, error: 'Respuesta no válida del script de Google.' }));
+  if (!res.ok) throw new Error(res.error && /Acción|accion/i.test(res.error) ? 'Falta actualizar el script de Google («Lector de albaranes») para guardar las fotos de cobros.' : (res.error || 'No se pudo guardar la foto en Drive.'));
+  return { id: res.archivos[0].id, nombre: res.archivos[0].nombre };
+}
 const pagoTxt = e => { const ps = (e && e.pago) || []; if (!ps.length) return ''; const im = e.imp || {};
   const eur = v => { const x = Number(String(v || '').trim().replace(/\./g, '').replace(',', '.')); return Number.isFinite(x) && x > 0 ? ' ' + x.toFixed(2).replace('.', ',') + ' €' : ''; };
   return ps.map(k => (PAGO_N[k] || k) + (ps.length > 1 ? eur(im[k]) : '')).join(' + '); };
@@ -130,11 +144,12 @@ function abrirEntregaCli(n) {
     puede: true, // desde el 03/12/2026 cualquier chófer confirma cualquier cliente; queda guardado quién (nombre, uid)
     yoNombre: yo.nombre, otro: chofCli(n0) && chofCli(n0) !== yo.uid && !esUrgente(chofCli(n0)) ? nombreDe(chofCli(n0)) : '',
     oficina: esOficina(), guardada: entregaHecha(n0), lineasAhora: datos.lineas, choferAhora: datos.chofer,
+    subirFoto: (blob, tipo, factura) => subirCobro(blob, tipo, factura, datos.cliente, n0),
     async guardar(reg, correccion) {
       const f = firma(), prev = entregas[n0], paso = { accion: correccion ? 'corregida' : 'confirmada', nombre: f.nombre, uid: f.uid, ts: f.ts, hora: horaHM() };
       const nuevo = correccion && prev
-        ? { ...prev, firma: reg.firma, obs: reg.obs, fmt: reg.fmt, lineas: reg.lineas, chofer: reg.chofer, pago: reg.pago, imp: reg.imp, historial: [...(prev.historial || []), paso] }
-        : { estado: 'entregada', n: n0, cliente: datos.cliente, pedidos: datos.pedidos, firma: reg.firma, obs: reg.obs, fmt: reg.fmt, hora: reg.hora, pago: reg.pago, imp: reg.imp,
+        ? { ...prev, firma: reg.firma, obs: reg.obs, fmt: reg.fmt, lineas: reg.lineas, chofer: reg.chofer, pago: reg.pago, imp: reg.imp, factura: reg.factura, importe: reg.importe, fotos: reg.fotos, historial: [...(prev.historial || []), paso] }
+        : { estado: 'entregada', n: n0, cliente: datos.cliente, pedidos: datos.pedidos, firma: reg.firma, obs: reg.obs, fmt: reg.fmt, hora: reg.hora, pago: reg.pago, imp: reg.imp, factura: reg.factura, importe: reg.importe, fotos: reg.fotos,
           lineas: reg.lineas, chofer: reg.chofer, choferUid: chofCli(n0) || null, nombre: f.nombre, uid: f.uid, ts: f.ts,
           historial: prev && prev.estado === 'deshecha' ? (prev.historial || []) : [] };
       await setDoc(ref, nuevo);
@@ -150,7 +165,7 @@ function abrirEntregaCli(n) {
       toast('Entrega deshecha: el cliente vuelve a pendiente');
     },
   };
-  if (!entCargando) entCargando = import('./entrega.js?v=7');
+  if (!entCargando) entCargando = import('./entrega.js?v=8');
   entCargando.then(m => m.abrirEntrega(datos, opciones))
     .catch(e => { console.error('entrega.js', e); entCargando = null; toast('No se pudo abrir la confirmación de entrega'); });
 }
@@ -608,7 +623,7 @@ function renderClientes() {
       <button type="button" class="ver-prods" data-ver-prods="${esc(c.n)}" aria-expanded="${abierto}">${abierto ? '▴ Ocultar productos' : '▾ Ver productos'}</button>
       ${abierto ? productosClienteHTML(c) : ''}
       ${yo ? (entregaHecha(c.n)
-        ? `<div class="ent-sello-c${entOtro(entregaHecha(c.n)) ? ' otro' : ''}"><img src="${esc(entregaHecha(c.n).firma)}" alt="Firma"><span>✓ Entregado ${esc(entregaHecha(c.n).hora)} · ${esc(entregaHecha(c.n).nombre)}${(entregaHecha(c.n).historial || []).some(x => x.accion === 'corregida') ? ' · corregida' : ''}${pagoTxt(entregaHecha(c.n)) ? `<br>${esc(pagoTxt(entregaHecha(c.n)))}` : ''}${entOtro(entregaHecha(c.n)) ? `<br><small>Confirmó ${esc(entregaHecha(c.n).nombre)} · el cliente lo lleva ${esc(entregaHecha(c.n).chofer || nombreDe(entregaHecha(c.n).choferUid))}</small>` : ''}</span></div>
+        ? `<div class="ent-sello-c${entOtro(entregaHecha(c.n)) ? ' otro' : ''}"><img src="${esc(entregaHecha(c.n).firma)}" alt="Firma"><span>✓ Entregado ${esc(entregaHecha(c.n).hora)} · ${esc(entregaHecha(c.n).nombre)}${(entregaHecha(c.n).historial || []).some(x => x.accion === 'corregida') ? ' · corregida' : ''}${facTxt(entregaHecha(c.n)) ? `<br>${esc(facTxt(entregaHecha(c.n)))}` : ''}${pagoTxt(entregaHecha(c.n)) ? `<br>${esc(pagoTxt(entregaHecha(c.n)))}` : ''}${entOtro(entregaHecha(c.n)) ? `<br><small>Confirmó ${esc(entregaHecha(c.n).nombre)} · el cliente lo lleva ${esc(entregaHecha(c.n).chofer || nombreDe(entregaHecha(c.n).choferUid))}</small>` : ''}</span></div>
            <button type="button" class="btn ghost sm ent-b" data-entrega="${esc(c.n)}">Ver entrega firmada</button>`
         : `<button type="button" class="btn ghost sm ent-b" data-entrega="${esc(c.n)}">🧾 Confirmar entrega</button>`) : ''}
       <div class="clie-f">${chipChof(ch)}<span class="acc">${acc}</span></div>
@@ -1090,7 +1105,7 @@ function renderEntregasRes() {
   const filas = [...cls].sort((a, b) => (entregaHecha(a.n) ? 1 : 0) - (entregaHecha(b.n) ? 1 : 0)).map(c => {
     const e = entregaHecha(c.n), ch = chofCli(c.n);
     return `<button type="button" class="ent-fila" data-entrega="${esc(c.n)}"><b>${esc(c.nombre)}</b><span class="${e ? 'ok' : 'pend'}">${e ? '✓ ' + esc(e.hora) : 'Pendiente'}</span>`
-      + `<small>Cód. ${esc(c.n)} · ${ch && !esUrgente(ch) ? esc(nombreDe(ch)) : 'sin chófer'}${e ? (pagoTxt(e) ? ' · ' + esc(pagoTxt(e)) : '') + ' · confirmó ' + esc(e.nombre || '') + (entOtro(e) ? ' ⚠️' : '') + (e.obs ? ' · con observaciones' : '') : ''}</small></button>`;
+      + `<small>Cód. ${esc(c.n)} · ${ch && !esUrgente(ch) ? esc(nombreDe(ch)) : 'sin chófer'}${e ? (facTxt(e) ? ' · ' + esc(facTxt(e)) : '') + (pagoTxt(e) ? ' · ' + esc(pagoTxt(e)) : '') + ' · confirmó ' + esc(e.nombre || '') + (entOtro(e) ? ' ⚠️' : '') + (e.obs ? ' · con observaciones' : '') : ''}</small></button>`;
   }).join('');
   $('#res-ent').innerHTML = `<p style="margin:0"><b>${hechas.length} de ${cls.length} firmadas</b></p><div class="ent-meter"><i style="width:${pct}%"></i></div>${filas || '<p class="hint">No hay clientes este día.</p>'}`;
 }

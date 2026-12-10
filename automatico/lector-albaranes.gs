@@ -74,6 +74,10 @@ function doGet() {
  *                      (Salida: prov = almacén 'TU', num = 'TU-001', art = código o nombre del artículo)
  *                      archivos: [{ b64, mime: 'image/jpeg' | 'application/pdf' }, ...] }
  *     → { ok: true, archivos: [{ id, nombre, mime }] }
+ *  Cobro (09/12/2026): { token, accion: 'cobro', fecha, factura: 'H5956', tipo: 'Datáfono' | 'Talón', cliente, n, chofer,
+ *                      archivos: [{ b64, mime: 'image/jpeg' }] }   Foto del justificante del datáfono o del talón.
+ *     Se guarda en «Cobros» / AAAA-MM-DD / chófer (carpeta CARPETA_COBROS_ID si se pone; si no, se crea sola
+ *     junto a la de albaranes).   → { ok: true, archivos: [{ id, nombre, mime }] }
  *  Ver una foto:     { token, accion: 'foto', id: '<id de Drive>' }
  *     → { ok: true, mime, b64, nombre }   Solo fotos de la carpeta de albaranes o de la de vehículos,
  *     así la app las enseña sin tener que compartir las carpetas de Drive.
@@ -91,6 +95,7 @@ function doPost(e) {
     if (!/^\d{4}-\d{2}-\d{2}$/.test(fecha)) return json_({ ok: false, error: 'Fecha no válida.' });
     if (p.accion === 'vehiculo') return json_(guardarVehiculo_(p, fecha, uid));
     if (p.accion === 'almacen') return json_(guardarAlmacen_(p, fecha, uid));
+    if (p.accion === 'cobro') return json_(guardarCobro_(p, fecha, uid));
     const g = String(p.g || '').replace(/[^A-Za-z0-9 _.\-]/g, '').trim().slice(0, 40);
     if (!g) return json_({ ok: false, error: 'Almacén no válido.' });
     if (p.accion === 'leer') return json_(leer_(p, fecha, g));
@@ -163,6 +168,7 @@ function carpetaVehiculo_(mat, modelo, tipo) {
 }
 function raizVehiculos_() { return raizHermana_('CARPETA_VEHICULOS_ID', 'Vehículos'); }
 function raizAlmacen_() { return raizHermana_('CARPETA_ALMACEN_ID', 'Almacén'); }
+function raizCobros_() { return raizHermana_('CARPETA_COBROS_ID', 'Cobros'); }
 // Carpeta de la propiedad indicada; si no está, se crea junto a la carpeta de albaranes (en la misma
 // carpeta que la contiene) y se recuerda para la próxima vez.
 function raizHermana_(prop, nombre) {
@@ -210,6 +216,30 @@ function guardarAlmacen_(p, fecha, uid) {
   return { ok: true, archivos };
 }
 
+/* ---------- cobros: fotos de justificantes de datáfono y talones (cierre de caja) ---------- */
+function guardarCobro_(p, fecha, uid) {
+  const factura = limpiar_(p.factura, 30).toUpperCase(), tipo = limpiar_(p.tipo, 20) || 'Justificante';
+  if (!factura) return { ok: false, error: 'Falta el nº de factura.' };
+  const lista = Array.isArray(p.archivos) ? p.archivos : [];
+  if (!lista.length) return { ok: false, error: 'No llegó ninguna foto.' };
+  if (lista.length > MAX_PAGINAS) return { ok: false, error: `Máximo ${MAX_PAGINAS} fotos.` };
+  const chofer = limpiar_(p.chofer, 40) || 'Sin chófer';
+  const lock = LockService.getScriptLock();
+  lock.waitLock(20000);
+  let carpeta;
+  try { carpeta = sub_(sub_(raizCobros_(), fecha), chofer); } finally { lock.releaseLock(); }
+  const hora = Utilities.formatDate(new Date(), ZONA, 'HHmmss');
+  const archivos = lista.map((a, i) => {
+    const bytes = Utilities.base64Decode(String(a && a.b64 || '').replace(/^data:[^,]*,/, ''));
+    if (bytes.length > MAX_BYTES_PAGINA) throw new Error(`La foto ${i + 1} es demasiado grande.`);
+    const nombre = `${factura}_${tipo}_${fecha}_${hora}${lista.length > 1 ? '_p' + (i + 1) : ''}.jpg`;
+    const f = carpeta.createFile(Utilities.newBlob(bytes, 'image/jpeg', nombre));
+    f.setDescription(`Cobro · ${tipo} · factura ${factura} · cliente ${limpiar_(p.n, 20)} ${limpiar_(p.cliente, 60)} · ${chofer} · subido desde la app por ${uid}`);
+    return { id: f.getId(), nombre, mime: 'image/jpeg' };
+  });
+  return { ok: true, archivos };
+}
+
 /* ---------- ver fotos desde la app ---------- */
 
 // Devuelve una foto o PDF si está dentro de la carpeta de albaranes, vehículos o almacén (hasta 5 niveles
@@ -219,7 +249,7 @@ function verFoto_(p) {
   if (!/^[A-Za-z0-9_-]{10,100}$/.test(id)) return { ok: false, error: 'Foto no válida.' };
   const permitidas = [carpetaId_()];
   const props = PropertiesService.getScriptProperties();
-  ['CARPETA_VEHICULOS_ID', 'CARPETA_ALMACEN_ID'].forEach(k => { const x = (props.getProperty(k) || '').trim(); if (x) permitidas.push(x); });
+  ['CARPETA_VEHICULOS_ID', 'CARPETA_ALMACEN_ID', 'CARPETA_COBROS_ID'].forEach(k => { const x = (props.getProperty(k) || '').trim(); if (x) permitidas.push(x); });
   let f;
   try { f = DriveApp.getFileById(id); } catch (e) { return { ok: false, error: 'No se encontró la foto en Drive.' }; }
   if (!dentroDe_(f, permitidas, 5)) return { ok: false, error: 'Esa foto no es de la app.' };
