@@ -493,6 +493,9 @@ header .wrap{grid-template-columns:minmax(0,1fr)}
 
 /* ---------- Vehículos (maqueta, fase 1) ---------- */
 #t-vehiculos{--tf:#b4531a;--tb:#fdece0}
+#t-caja{--tf:#2e7d32;--tb:#e4f2e5}
+@media (prefers-color-scheme: dark){:root:not([data-theme="light"]) #t-caja{--tf:#7fd18a}}
+:root[data-theme="dark"] #t-caja{--tf:#7fd18a}
 @media (prefers-color-scheme: dark){:root:not([data-theme="light"]) #t-vehiculos{--tf:#f0a070}}
 :root[data-theme="dark"] #t-vehiculos{--tf:#f0a070}
 #v-vehiculos{display:grid;gap:10px}
