@@ -78,7 +78,7 @@ let caja = null, cajaCargando = null;
 function conCaja(fn) {
   if (!yo) return;
   if (caja) { fn(caja); return; }
-  if (!cajaCargando) cajaCargando = import('./cierre.js?v=1').then(m => {
+  if (!cajaCargando) cajaCargando = import('./cierre.js?v=2').then(m => {
     m.initCierre({ yo: () => yo, esOficina: () => esOficina(), fecha: () => fecha, entregas: () => entregas, clientes: () => clientesDia(), chofCli, choferes, esUrgente, nombreDe, colorDe, entregaHecha,
       firma, toast: t => toast(t), refrescar: () => { if (vista() === 'caja') renderCajaV(); } });
     m.eventosCaja($('#caja')); caja = m; return m; })

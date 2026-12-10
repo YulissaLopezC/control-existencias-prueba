@@ -18,7 +18,8 @@
 //   { enviado: { total, bil, nota, nombre, uid, ts, hora } | null,
 //     val: { recibido, coincide, bil, just, inc, docs: { nºcliente: true }, estado, esperado, dif, nombre, uid, ts, hora } | null,
 //     historial: [{ accion: 'enviado' | 'validado' | 'reabierto', nombre, uid, ts, hora }] }
-// PDF del cierre de cada chófer y del resumen del día (pdfInforme de entrega.js). El histórico: elegir otro día arriba.
+// PDF del cierre de cada chófer y del resumen del día (pdfInforme de entrega.js): Descargar, Ver o Compartir.
+// El histórico: elegir otro día arriba.
 import { db, doc, collection, setDoc, onSnapshot } from './fb.js?v=29';
 import { pdfInforme } from './entrega.js?v=9';
 
@@ -236,11 +237,32 @@ async function pdf(cual) {
       }
     });
     const nombre = `Cierre_${cual === 'dia' ? 'dia' : C.nombreDe(cual).replace(/[^A-Za-z0-9]+/g, '-')}_${dia.replace(/\//g, '-')}.pdf`;
-    const f = new File([hecho.blob], nombre, { type: 'application/pdf' });
-    if (navigator.canShare && navigator.canShare({ files: [f] })) await navigator.share({ files: [f], title: nombre }).catch(() => import('./visor.js?v=4').then(m => m.verPaginas(hecho.pags, nombre)));
-    else { const m = await import('./visor.js?v=4'); m.verPaginas(hecho.pags, nombre); }
+    listo = { ...hecho, nombre, url: URL.createObjectURL(hecho.blob) };
+    hojaPdf();
   } catch (e) { console.error('pdf cierre', e); C.toast('No se pudo generar el PDF'); }
 }
+// PDF listo: Descargar, Ver dentro de la app o Compartir (WhatsApp, imprimir, Archivos…).
+let listo = null;
+function hojaPdf() {
+  cerrarHoja();
+  const h = document.createElement('div'); h.id = 'cj-hoja'; h.setAttribute('role', 'dialog'); h.setAttribute('aria-modal', 'true');
+  const puede = (() => { try { return !!(navigator.canShare && navigator.canShare({ files: [new File([listo.blob], listo.nombre, { type: 'application/pdf' })] })); } catch (e) { return false; } })();
+  h.innerHTML = `<div class="cj-hoja-c"><p style="margin:0"><b>✓ PDF listo</b></p><p class="hint" style="margin:0">📄 ${esc(listo.nombre)}</p>
+    <button type="button" class="btn" data-cj-h="bajar">⬇️ Descargar</button>
+    <button type="button" class="btn ghost" data-cj-h="ver">👁 Ver el PDF</button>
+    ${puede ? '<button type="button" class="btn ghost" data-cj-h="compartir">📤 Compartir o imprimir</button>' : ''}
+    <button type="button" class="btn ghost" data-cj-h="cerrar">Cerrar</button></div>`;
+  h.addEventListener('click', e => {
+    const b = e.target.closest('[data-cj-h]'); if (!b && e.target !== h) return;
+    const a = b ? b.dataset.cjH : 'cerrar';
+    if (a === 'bajar') { const x = document.createElement('a'); x.href = listo.url; x.download = listo.nombre; document.body.appendChild(x); x.click(); x.remove(); return; }
+    if (a === 'ver') { const p = listo; import('./visor.js?v=4').then(m => m.verPaginas(p.pags, p.nombre)); return; }
+    if (a === 'compartir') { navigator.share({ files: [new File([listo.blob], listo.nombre, { type: 'application/pdf' })], title: listo.nombre }).catch(() => {}); return; }
+    cerrarHoja();
+  });
+  document.body.appendChild(h);
+}
+function cerrarHoja() { const h = document.getElementById('cj-hoja'); if (h) h.remove(); }
 
 /* ---------- eventos (los engancha app.js sobre #caja) ---------- */
 export function eventosCaja(el) {
@@ -329,6 +351,8 @@ function css() {
 .cj-todas{border:0;background:none;color:var(--accent);font:inherit;font-weight:700;padding:0;cursor:pointer;text-decoration:underline}
 .cj-sello{border-radius:10px;padding:10px 12px;font-size:.92rem;background:var(--surface-2)}
 .btn.cj-verde{background:var(--ok);border-color:var(--ok);color:#fff}
-.cj-hist{margin:0 0 10px}`;
+.cj-hist{margin:0 0 10px}
+#cj-hoja{position:fixed;inset:0;z-index:80;background:rgba(0,0,0,.45);display:flex;align-items:flex-end;justify-content:center;padding:14px}
+.cj-hoja-c{background:var(--surface);border-radius:16px;padding:16px;width:100%;max-width:520px;display:grid;gap:8px;padding-bottom:calc(16px + env(safe-area-inset-bottom,0px))}`;
   document.head.appendChild(st);
 }
