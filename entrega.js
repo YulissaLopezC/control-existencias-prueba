@@ -164,7 +164,7 @@ body.ent-abierta{overflow:hidden}
 #ent-hoja .ent-pdf{display:flex;gap:10px;align-items:center;padding:10px 12px;border:1px solid var(--line);border-radius:10px;background:var(--surface-2)}
 #ent-hoja .ent-pdf>span:first-child{font-size:1.8rem}
 #ent-hoja .ent-pdf b{display:block;word-break:break-all;font-size:.9rem}#ent-hoja .ent-pdf small{color:var(--muted,#5d6b78)}
-#ent-hoja .ent-pago{display:grid;grid-template-columns:repeat(5,minmax(0,1fr));gap:6px}
+#ent-hoja .ent-pago{display:grid;grid-template-columns:repeat(3,minmax(0,1fr));gap:6px} /* 3 columnas siempre, como en el celular: así «Transferencia» cabe (11/12/2026) */
 #ent-hoja .ent-fac{display:grid;grid-template-columns:minmax(0,1fr) minmax(0,1fr);gap:8px}
 #ent-hoja .ent-fac label{display:grid;gap:4px;font-size:.85rem;font-weight:600;color:var(--muted,#5d6b78)}
 #ent-hoja .ent-fotos{display:grid;gap:8px;margin-top:8px}
@@ -181,6 +181,7 @@ body.ent-abierta{overflow:hidden}
 #ent-hoja .ent-pago button span{font-size:1.25rem}
 #ent-hoja .ent-pago button[aria-pressed="true"]{border-color:var(--accent,#1d4e89);background:var(--accent,#1d4e89);color:#fff}
 @media (max-width:420px){#ent-hoja .ent-pago{grid-template-columns:repeat(3,minmax(0,1fr))}}
+@media (max-width:400px){#ent-hoja .ent-pago button{font-size:.8rem}}
 #ent-hoja .ent-imps{display:grid;grid-template-columns:minmax(0,1fr) minmax(0,1fr);gap:8px;margin-top:8px}
 #ent-hoja .ent-imps:empty{display:none}
 #ent-hoja .ent-imps label{display:grid;gap:4px;font-size:.85rem;font-weight:600;color:var(--muted,#5d6b78)}

@@ -28,7 +28,7 @@
 // (igual que antes, así los cierres ya validados se siguen leyendo bien) y «nºcliente~posición» si tiene varias.
 // El histórico: elegir otro día arriba.
 import { db, doc, collection, setDoc, onSnapshot } from './fb.js?v=29';
-import { pdfInforme, comprimir } from './entrega.js?v=11';
+import { pdfInforme, comprimir } from './entrega.js?v=12';
 
 let C = null;                 // contexto que pasa app.js
 let cierres = {}, subFecha = null, subUid = null, unsub = null;
