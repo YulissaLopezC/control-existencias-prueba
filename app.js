@@ -1292,6 +1292,17 @@ function eventos() {
   Object.entries(asig).forEach(([n, a]) => add(a.ts, a.uid, `Clientes · tomó el cliente ${n}${a.chofer && a.chofer !== a.uid ? ' → ' + nombreDe(a.chofer) : ''}`));
   Object.entries(tras).forEach(([id, t]) => { const pr = prod(String(id).split('__')[0]); add(t.ts, t.uid, `Traspasos · entregó ${pr ? pr.d : id}`); });
   Object.entries(almDia).forEach(([g, a]) => add(a.ts, a.uid, `Oficina · asignó el almacén ${g} a ${a.chofer ? nombreDe(a.chofer) : 'nadie'}`));
+  // Entregas al cliente («Confirmar entrega», 11/12/2026): la hora a la que se confirmó cada una, en quien la confirmó,
+  // y las correcciones y «deshacer» de oficina (del historial de la entrega).
+  if (entFecha === fecha) Object.values(entregas).forEach(e => {
+    if (!e) return;
+    const cli = `${e.cliente || 'Cliente'} (${e.n})`, nf = (e.facturas || []).length;
+    const fac = nf > 1 ? `${nf} facturas` : e.factura ? `Factura ${e.factura}` : '';
+    const imp = Number.isFinite(e.importe) && e.importe > 0 ? e.importe.toLocaleString('es-ES', { minimumFractionDigits: 2, maximumFractionDigits: 2 }) + ' €' : '';
+    const det = [fac, imp].filter(Boolean).join(' · ');
+    if (e.estado !== 'deshecha') add(e.ts, e.uid, `Entrega · ${cli}${det ? ' — ' + det : ''}${entOtro(e) ? ` (lo lleva ${nombreDe(e.choferUid)})` : ''}`);
+    (e.historial || []).forEach(h => add(h.ts, h.uid, `Entrega · ${cli} — ${h.accion === 'deshecha' ? 'deshecha' : h.accion === 'corregida' ? 'corregida' : 'confirmada'}`));
+  });
   return ev.sort((a, b) => String(a.ts).localeCompare(String(b.ts)));
 }
 function renderTiempos() {
