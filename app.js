@@ -93,7 +93,7 @@ function renderAdz() {
   sec.hidden = !(esOficina() && esDev());
   if (sec.hidden) return;
   if (adz) { adz.renderAdz($('#adz')); return; }
-  if (!adzCargando) adzCargando = import('./adz.js?v=2').then(m => { m.initAdz({ getFecha: () => fecha, getDia: () => dia, toast: t => toast(t) }); adz = m; return m; })
+  if (!adzCargando) adzCargando = import('./adz.js?v=3').then(m => { m.initAdz({ getFecha: () => fecha, getDia: () => dia, toast: t => toast(t) }); adz = m; return m; })
     .catch(e => { console.error('adz.js', e); adzCargando = null; });
   adzCargando.then(m => m && m.renderAdz($('#adz')));
 }
