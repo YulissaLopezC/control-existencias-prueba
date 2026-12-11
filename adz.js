@@ -12,7 +12,7 @@
 import { DEMO, db, auth, collection, onSnapshot, query, orderBy, limit } from './fb.js?v=29'; // misma versión que app.js
 
 // URL de la aplicación web del script «Conexión ADZ». Vacía = sin conectar.
-const ADZ_URL = '';
+const ADZ_URL = 'https://script.google.com/macros/s/AKfycbyMUno8QVbBQyy7fQiK4JpQWB3ybNYRPxbp2g1aTO7kuL0dID0rwbQd1iUq9Bp0QrNgOQ/exec';
 
 const esc = s => String(s ?? '').replace(/[&<>"']/g, c => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' }[c]));
 const fmtQ = n => Number.isInteger(n) ? String(n) : String(+Number(n).toFixed(3)).replace('.', ',');
