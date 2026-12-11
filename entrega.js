@@ -56,7 +56,7 @@ function faltan() {
   return m;
 }
 const LADO_MAX = 1600, CALIDAD = 0.72;
-async function comprimir(file) {
+export async function comprimir(file) {
   let img;
   try { img = await createImageBitmap(file, { imageOrientation: 'from-image' }); }
   catch (e) { img = await new Promise((ok, ko) => { const i = new Image(); i.onload = () => ok(i); i.onerror = ko; i.src = URL.createObjectURL(file); }); }

@@ -78,9 +78,9 @@ let caja = null, cajaCargando = null;
 function conCaja(fn) {
   if (!yo) return;
   if (caja) { fn(caja); return; }
-  if (!cajaCargando) cajaCargando = import('./cierre.js?v=2').then(m => {
+  if (!cajaCargando) cajaCargando = import('./cierre.js?v=3').then(m => {
     m.initCierre({ yo: () => yo, esOficina: () => esOficina(), fecha: () => fecha, entregas: () => entregas, clientes: () => clientesDia(), chofCli, choferes, esUrgente, nombreDe, colorDe, entregaHecha,
-      firma, toast: t => toast(t), refrescar: () => { if (vista() === 'caja') renderCajaV(); } });
+      firma, subirCobro, toast: t => toast(t), refrescar: () => { if (vista() === 'caja') renderCajaV(); } });
     m.eventosCaja($('#caja')); caja = m; return m; })
     .catch(e => { console.error('cierre.js', e); cajaCargando = null; toast('No se pudo abrir el cierre de caja'); });
   cajaCargando.then(m => m && fn(m));
@@ -178,7 +178,7 @@ function abrirEntregaCli(n) {
       toast('Entrega deshecha: el cliente vuelve a pendiente');
     },
   };
-  if (!entCargando) entCargando = import('./entrega.js?v=9');
+  if (!entCargando) entCargando = import('./entrega.js?v=10');
   entCargando.then(m => m.abrirEntrega(datos, opciones))
     .catch(e => { console.error('entrega.js', e); entCargando = null; toast('No se pudo abrir la confirmación de entrega'); });
 }

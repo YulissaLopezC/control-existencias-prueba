@@ -17,21 +17,26 @@
 // Se guarda en dias/{fecha}/cierres/{uid del chófer}:
 //   { enviado: { total, bil, nota, nombre, uid, ts, hora } | null,
 //     val: { recibido, coincide, bil, just, inc, docs: { nºcliente: true }, estado, esperado, dif, nombre, uid, ts, hora } | null,
-//     historial: [{ accion: 'enviado' | 'validado' | 'reabierto', nombre, uid, ts, hora }] }
+//     cobros: [{ id, factura, importe, fp: 'efectivo'|'datafono'|'talon'|'transferencia', cliente, fecha, foto, nombre, uid, ts }],
+//     historial: [{ accion: 'enviado' | 'validado' | 'reabierto' | 'cobro' | 'cobro-quitado', nombre, uid, ts, hora, detalle }] }
+// Cobros de otros días (10/12/2026): facturas antiguas que el chófer cobra hoy. Obligatorios nº de factura, importe y
+// forma de pago (sin «Firma»); cliente y fecha de la factura, opcionales; foto si es datáfono o talón. Suman a su caja.
+// El chófer los añade o quita mientras no haya enviado el cierre (o al «Corregir y volver a enviar»); oficina, hasta validar.
 // PDF del cierre de cada chófer y del resumen del día (pdfInforme de entrega.js): Descargar, Ver o Compartir.
 // El histórico: elegir otro día arriba.
 import { db, doc, collection, setDoc, onSnapshot } from './fb.js?v=29';
-import { pdfInforme } from './entrega.js?v=9';
+import { pdfInforme, comprimir } from './entrega.js?v=10';
 
 let C = null;                 // contexto que pasa app.js
 let cierres = {}, subFecha = null, subUid = null, unsub = null;
 let abierto = null;           // uid del chófer cuya ficha ve oficina
 let bil = {}, coincide = true, docsSel = {}, guardando = false;
+let cobForm = null; // formulario de «+ Añadir cobro de otro día»: { factura, importe, fp, cliente, fecha, foto: { blob, url } }
 const BIL = [50, 20, 10, 5];
 const FP = [['efectivo', 'Efectivo'], ['datafono', 'Datáfono'], ['talon', 'Talón'], ['transferencia', 'Transferencia'], ['firma', 'Firma (a crédito)']];
 const esc = s => String(s ?? '').replace(/[&<>"']/g, c => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' }[c]));
-const eur = x => (Math.round((x || 0) * 100) / 100).toLocaleString('es-ES', { minimumFractionDigits: 2, maximumFractionDigits: 2 }) + ' €';
-const difH = x => `<span class="${Math.abs(x) < 0.005 ? '' : x < 0 ? 'cj-neg' : 'cj-pos'}">${x > 0.005 ? '+' : ''}${eur(x)}</span>`;
+const eur = x => (Math.round((x || 0) * 100) / 100 + 0).toLocaleString('es-ES', { minimumFractionDigits: 2, maximumFractionDigits: 2 }) + ' €';
+const difH = x => `<span class="${Math.abs(x) < 0.005 ? '' : x < 0 ? 'cj-neg' : 'cj-pos'}">${x > 0.005 ? '+' : ''}${eur(Math.abs(x) < 0.005 ? 0 : x)}</span>`;
 const aNum = v => { let s = String(v ?? '').replace(/[€\s]/g, ''); if (!s) return 0; if (s.includes(',')) s = s.replace(/\./g, '').replace(',', '.'); const x = Number(s); return Number.isFinite(x) ? x : 0; };
 const contado = b => BIL.reduce((a, k) => a + k * (parseInt(b[k], 10) || 0), 0) + aNum(b.mon);
 const bilTxt = b => !b ? '' : [...BIL.filter(k => parseInt(b[k], 10)).map(k => `${parseInt(b[k], 10)} × ${k} €`), ...(aNum(b.mon) ? [`monedas ${eur(aNum(b.mon))}`] : [])].join(' · ') || '0 €';
@@ -79,14 +84,16 @@ function calc(uid) {
   const t = { efectivo: 0, datafono: 0, talon: 0, transferencia: 0, firma: 0 };
   let sinImporte = 0;
   fs.filter(x => x.ent).forEach(x => { if (!x.p) { sinImporte++; return; } Object.entries(x.p).forEach(([k, v]) => { t[k] = (t[k] || 0) + v; }); });
-  const ci = cierres[uid] || {}, env = ci.enviado || null, val = ci.val || null;
+  const ci = cierres[uid] || {}, env = ci.enviado || null, val = ci.val || null, cobros = ci.cobros || [];
+  cobros.forEach(c => { t[c.fp] = (t[c.fp] || 0) + (Number(c.importe) || 0); });
   const pend = fs.filter(x => !x.ent).length, faltaFoto = fs.filter(x => x.ent && x.pago.some(k => (k === 'datafono' || k === 'talon') && !x.fotos[k])).length;
   const estado = val ? (val.estado === 'cuadrado' ? ['Cuadrado', 'ok'] : ['Con incidencia', 'bad']) : env ? ['Por validar', 'warn'] : ['Sin enviar', 'gris'];
-  return { fs, t, ci, env, val, pend, ent: fs.filter(x => x.ent).length, sinImporte, faltaFoto, estado };
+  const cobEf = cobros.filter(c => c.fp === 'efectivo').reduce((a, c) => a + (Number(c.importe) || 0), 0);
+  return { fs, t, ci, env, val, pend, ent: fs.filter(x => x.ent).length, sinImporte, faltaFoto, estado, cobros, cobEf };
 }
 // Chóferes que salen en el cierre: los que tienen algo ese día (entregas, clientes o cierre guardado).
 function chDelDia() {
-  return C.choferes().filter(ch => !C.esUrgente(ch.uid)).map(ch => ({ ch, r: calc(ch.uid) })).filter(({ ch, r }) => r.fs.length || cierres[ch.uid]);
+  return C.choferes().filter(ch => !C.esUrgente(ch.uid)).map(ch => ({ ch, r: calc(ch.uid) })).filter(({ ch, r }) => r.fs.length || r.cobros.length || cierres[ch.uid]);
 }
 
 /* ---------- pantalla ---------- */
@@ -111,7 +118,7 @@ function resumen() {
     <p class="hint" style="margin:0">Para ver otro día, elígelo arriba.</p></div>
   <div class="card cj"><span class="lbl" style="margin:0">Resumen por chófer</span>
     ${rows.length ? `<p class="hint" style="margin:0">Toca un chófer para ver sus facturas, su recuento y validarlo.</p>` + rows.map(({ ch, r }) => `<button type="button" class="cj-fila" data-cj-abrir="${esc(ch.uid)}" style="--c:${esc(C.colorDe(ch.uid))}">
-      <span class="cj-nom"><i></i>${esc(ch.nombre)}<small>${r.ent}/${r.fs.length} facturas${r.pend ? ` · <span class="cj-neg">${r.pend} sin entregar</span>` : ''}${r.sinImporte ? ` · ${r.sinImporte} sin importe` : ''}</small></span>
+      <span class="cj-nom"><i></i>${esc(ch.nombre)}<small>${r.ent}/${r.fs.length} facturas${r.cobros.length ? ` · ${r.cobros.length} cobro${r.cobros.length === 1 ? '' : 's'} de otro día` : ''}${r.pend ? ` · <span class="cj-neg">${r.pend} sin entregar</span>` : ''}${r.sinImporte ? ` · ${r.sinImporte} sin importe` : ''}</small></span>
       <span class="cj-est ${r.estado[1]}">${r.estado[0]}</span>
       <span class="cj-cif"><span><small>Esperado</small>${eur(r.t.efectivo)}</span><span><small>${r.val ? 'Recibido' : 'Entrega'}</small>${r.val ? eur(r.val.recibido) : r.env ? eur(r.env.total) : '—'}</span><span><small>Dif.</small>${r.val ? difH(r.val.recibido - r.t.efectivo) : r.env ? difH(r.env.total - r.t.efectivo) : '—'}</span></span></button>`).join('')
       + `<div class="cj-tot"><b>Total del día</b><span class="cj-cif"><span><small>Esperado</small>${eur(tot.esp)}</span><span><small>Entregado</small>${eur(tot.ent)}</span><span><small>Dif. (enviados)</small>${difH(tot.ent - tot.espEnv)}</span></span>
@@ -126,14 +133,35 @@ function ficha(uid, comoChofer) {
   const tots = FP.map(([k, l]) => `<div><small>${l}</small><b>${eur(r.t[k])}</b></div>`).join('');
   return `${comoChofer ? '' : '<button type="button" class="cj-volver" data-cj-volver>← Resumen del día</button>'}
   <div class="card cj" style="--c:${esc(C.colorDe(uid))}"><div class="cj-cab"><i></i><div><b>${comoChofer ? 'Mi cierre' : esc(nom)}</b><small>${esc(fF(C.fecha()))} · ${r.ent} entregada${r.ent === 1 ? '' : 's'} · ${r.pend} sin entregar</small></div><span class="cj-est ${r.estado[1]}">${r.estado[0]}</span></div>
-    <div class="cj-esp"><small>Efectivo que ${comoChofer ? 'debes' : 'debe'} entregar</small><b>${eur(r.t.efectivo)}</b></div>
+    <div class="cj-esp"><small>Efectivo que ${comoChofer ? 'debes' : 'debe'} entregar</small><b>${eur(r.t.efectivo)}</b>${r.cobEf ? `<span class="cj-inc">incluye ${eur(r.cobEf)} de cobros de otros días</span>` : ''}</div>
     <div class="cj-tots">${tots}</div>
     ${r.sinImporte ? `<p class="cj-aviso">⚠ ${r.sinImporte} entrega${r.sinImporte === 1 ? '' : 's'} sin importe (confirmadas antes de pedirlo): no suman.</p>` : ''}
     ${r.faltaFoto ? `<p class="cj-aviso">⚠ Falta la foto de ${r.faltaFoto} justificante${r.faltaFoto === 1 ? '' : 's'}.</p>` : ''}</div>
   <div class="card cj"><span class="lbl" style="margin:0">Facturas (${r.fs.length})</span>${r.fs.length ? r.fs.map(linea).join('') : '<p class="hint" style="margin:0">Sin entregas ni clientes este día.</p>'}</div>
+  ${cobrosHTML(uid, r, comoChofer)}
   <div class="card cj"><span class="lbl" style="margin:0">${comoChofer ? 'Entregar a oficina' : 'Validación de oficina'}</span>${comoChofer ? pieChofer(uid, r) : pieOficina(uid, r)}</div>
-  ${(r.ci.historial || []).length ? `<p class="hint cj-hist">${r.ci.historial.map(h => `${({ enviado: 'Enviado', validado: 'Validado', reabierto: 'Reabierto' })[h.accion] || h.accion} por ${esc(h.nombre)} · ${esc(h.hora || '')}`).join('<br>')}</p>` : ''}
+  ${(r.ci.historial || []).length ? `<p class="hint cj-hist">${r.ci.historial.map(h => `${({ enviado: 'Enviado', validado: 'Validado', reabierto: 'Reabierto', cobro: 'Cobro añadido', 'cobro-quitado': 'Cobro quitado' })[h.accion] || esc(h.accion)}${h.detalle ? ' (' + esc(h.detalle) + ')' : ''} por ${esc(h.nombre)} · ${esc(h.hora || '')}`).join('<br>')}</p>` : ''}
   ${comoChofer ? '' : `<div class="btnrow"><button type="button" class="btn ghost" data-cj-pdf="${esc(uid)}">📄 PDF de ${esc(nom)}</button></div>`}`;
+}
+// ¿Se pueden añadir o quitar cobros? El chófer, antes de enviar (o corrigiendo el envío); oficina, hasta validar.
+const editaCobros = (r, comoChofer) => !r.val && (comoChofer ? (!r.env || !!bil._editando) : C.esOficina());
+function cobrosHTML(uid, r, comoChofer) {
+  const ed = editaCobros(r, comoChofer);
+  if (!r.cobros.length && !ed) return '';
+  const f = cobForm, fotoK = f && (f.fp === 'datafono' || f.fp === 'talon');
+  return `<div class="card cj"><span class="lbl" style="margin:0">Cobros de facturas de otros días (${r.cobros.length})</span>
+    <p class="hint" style="margin:0">Facturas antiguas que ${comoChofer ? 'te han' : 'le han'} pagado hoy. Suman a ${comoChofer ? 'tu' : 'su'} caja.</p>
+    ${r.cobros.map(c => `<div class="cj-fac cj-cob"><div class="cj-fac-t"><span class="code">${esc(c.factura)}</span><span class="cj-cli">${esc(c.cliente || 'Cliente sin indicar')}<span class="cj-tag">otro día</span>
+      <small>${c.fecha ? 'Factura del ' + esc(c.fecha) + ' · ' : ''}${esc(nomP(c.fp))}${c.foto ? ` · <button type="button" class="cj-foto" data-cj-foto="${esc(c.foto.id)}" data-cj-ftit="${esc(nomP(c.fp) + ' · ' + c.factura)}">📎</button>` : ''} · añadido por ${esc(c.nombre)}${ed ? ` · <button type="button" class="cj-quitar" data-cj-qcob="${esc(c.id)}">Quitar</button>` : ''}</small></span><span class="num"><b>${eur(c.importe)}</b></span></div></div>`).join('')}
+    ${!ed ? '' : f ? `<div class="cj-cform"><div class="cj-dos"><label class="cj-l">Nº de factura *<input class="field" data-cj-cf="factura" maxlength="30" autocapitalize="characters" placeholder="Ej.: H5812" value="${esc(f.factura)}"></label>
+        <label class="cj-l">Importe cobrado (€) *<input class="field" data-cj-cf="importe" inputmode="decimal" maxlength="12" placeholder="0,00" value="${esc(f.importe)}"></label></div>
+        <span class="cj-l" style="display:block">Forma de pago *</span>
+        <div class="chips" role="group" aria-label="Forma de pago">${['efectivo', 'datafono', 'talon', 'transferencia'].map(k => `<button type="button" class="chip" data-cj-cfp="${k}" aria-pressed="${f.fp === k}">${nomP(k)}</button>`).join('')}</div>
+        ${fotoK ? `<label class="cj-fotob${f.foto ? ' ok' : ''}">${f.foto ? `<img src="${f.foto.url}" alt="">` : ''}<span>${f.foto ? '✓ Foto del justificante' : '📷 Foto del justificante (obligatoria)'}</span><input type="file" accept="image/*" capture="environment" data-cj-cfoto></label>` : ''}
+        <label class="cj-l">Cliente (opcional)<input class="field" data-cj-cf="cliente" maxlength="80" placeholder="Nombre o número" value="${esc(f.cliente)}"></label>
+        <label class="cj-l">Fecha de la factura (opcional)<input class="field" data-cj-cf="fecha" maxlength="10" placeholder="dd/mm/aaaa" value="${esc(f.fecha)}"></label>
+        <div class="btnrow"><button type="button" class="btn" data-cj-cguardar ${guardando ? 'disabled' : ''}>${guardando ? 'Guardando…' : 'Añadir cobro'}</button><button type="button" class="btn ghost" data-cj-ccancelar>Cancelar</button></div></div>`
+      : `<button type="button" class="btn ghost cj-btncob" data-cj-cnuevo>+ Añadir cobro de otro día</button>`}</div>`;
 }
 const nomP = k => ({ efectivo: 'Efectivo', datafono: 'Datáfono', talon: 'Talón', transferencia: 'Transferencia', firma: 'Firma' })[k] || k;
 function docChip(uid, x, comoChofer, v) {
@@ -173,13 +201,40 @@ function pieOficina(uid, r) {
 }
 
 /* ---------- guardar ---------- */
-async function escribir(uid, cambios, accion) {
+async function escribir(uid, cambios, accion, detalle) {
   const f = C.firma(), prev = cierres[uid] || {};
-  const nuevo = { ...prev, ...cambios, chofer: uid, historial: [...(prev.historial || []), { accion, nombre: f.nombre, uid: f.uid, ts: f.ts, hora: horaHM() }] };
+  const nuevo = { ...prev, ...cambios, chofer: uid, historial: [...(prev.historial || []), { accion, nombre: f.nombre, uid: f.uid, ts: f.ts, hora: horaHM(), ...(detalle ? { detalle } : {}) }] };
   guardando = true; C.refrescar();
   try { await setDoc(doc(db, 'dias', C.fecha(), 'cierres', uid), nuevo); cierres[uid] = nuevo; return true; }
   catch (e) { console.error('cierre', e); C.toast(e && e.code === 'permission-denied' ? 'Sin permiso: falta publicar las reglas de Firebase' : 'No se guardó. Revisa la conexión'); return false; }
   finally { guardando = false; C.refrescar(); }
+}
+async function guardarCobro(uid) {
+  const f = cobForm; if (!f || guardando) return;
+  const imp = aNum(f.importe), fac = String(f.factura || '').trim().toUpperCase();
+  if (!fac) { C.toast('Escribe el nº de factura'); return; }
+  if (!(imp > 0)) { C.toast('Escribe el importe cobrado'); return; }
+  if (!f.fp) { C.toast('Elige la forma de pago'); return; }
+  if ((f.fp === 'datafono' || f.fp === 'talon') && !f.foto) { C.toast('Falta la foto del justificante'); return; }
+  const r = calc(uid); if (r.val) { C.toast('Este cierre ya está validado: reábrelo para añadir cobros'); return; }
+  const fi = C.firma();
+  let foto = null;
+  if (f.foto) {
+    guardando = true; C.refrescar();
+    try { foto = await C.subirCobro(f.foto.blob, nomP(f.fp), fac, String(f.cliente || '').trim(), ''); }
+    catch (e) { guardando = false; C.refrescar(); C.toast(e && e.message ? e.message : 'No se pudo guardar la foto'); return; }
+    guardando = false;
+  }
+  const c = { id: Date.now().toString(36) + Math.random().toString(36).slice(2, 5), factura: fac, importe: Math.round(imp * 100) / 100, fp: f.fp,
+    cliente: String(f.cliente || '').trim(), fecha: String(f.fecha || '').trim(), foto, nombre: fi.nombre, uid: fi.uid, ts: fi.ts };
+  const ok = await escribir(uid, { cobros: [...r.cobros, c] }, 'cobro', `${fac} · ${eur(c.importe)} · ${nomP(c.fp)}`);
+  if (ok) { if (f.foto) URL.revokeObjectURL(f.foto.url); cobForm = null; C.refrescar(); C.toast('✓ Cobro añadido'); }
+}
+async function quitarCobro(uid, id) {
+  const r = calc(uid), c = r.cobros.find(x => x.id === id); if (!c || guardando) return;
+  if (!confirm(`¿Quitar el cobro de la factura ${c.factura} (${eur(c.importe)})?`)) return;
+  const ok = await escribir(uid, { cobros: r.cobros.filter(x => x.id !== id) }, 'cobro-quitado', `${c.factura} · ${eur(c.importe)}`);
+  if (ok) C.toast('Cobro quitado');
 }
 async function enviar() {
   const yo = C.yo(); if (!yo || guardando) return;
@@ -209,30 +264,58 @@ async function pdf(cual) {
   try {
     const dia = fF(C.fecha()), P = 10;
     const hecho = await pdfInforme(L => {
-      const cab = t => { L.texto('Distribuciones Antonio Viña', P, true, 'left', '#1d4e89'); L.raya(1, false, '#1d4e89', 0.6); L.texto(t, 15, true); L.texto(`Día ${dia} · generado ${horaHM()}`, 9, false, 'left', '#555'); L.hueco(3); };
+      const cab = t => { L.texto('Distribuciones Antonio Viña', P, true, 'left', '#1d4e89'); L.raya(1, false, '#1d4e89', 0.6); L.texto(t, 15, true); L.texto(`Día ${dia} · generado ${horaHM()}`, 9, false, 'left', '#555'); L.hueco(2); };
+      // Detalle de un chófer: Factura · Cliente · Importe · Forma de pago · Efectivo, con cobros de otro día y no entregadas.
+      const cols = (a, b, c, d, e) => [{ x: 0, w: 20, partes: [a] }, { x: 22, w: 58, partes: Array.isArray(b) ? b : [b] }, { x: 82, w: 24, al: 'right', partes: [c] }, { x: 109, w: 50, partes: [d] }, { x: 161, w: 21, al: 'right', partes: [e] }];
+      const T = (t, o = {}) => ({ t: String(t ?? ''), pt: o.pt || 9, b: !!o.b, color: o.color });
+      const bloque = uid => {
+        const r = calc(uid), fs = r.fs.filter(x => x.ent), pend = r.fs.filter(x => !x.ent);
+        L.hueco(2);
+        L.fila([{ x: 0, w: 90, partes: [T(C.nombreDe(uid), { pt: 11, b: true })] }, { x: 90, w: 92, al: 'right', partes: [T(`${fs.length} entregada${fs.length === 1 ? '' : 's'}${r.cobros.length ? ` · ${r.cobros.length} cobro${r.cobros.length === 1 ? '' : 's'} de otro día` : ''}${pend.length ? ` · ${pend.length} sin entregar` : ''} · ${r.estado[0]}`, { pt: 8, color: '#555' })] }]);
+        L.raya(0.6, false, '#999', 0.3);
+        L.fila(cols(T('Factura', { b: true, pt: 8 }), T('Cliente', { b: true, pt: 8 }), T('Importe', { b: true, pt: 8 }), T('Forma de pago', { b: true, pt: 8 }), T('Efectivo', { b: true, pt: 8 }))); L.raya(0.6, false, '#999', 0.3);
+        fs.forEach(x => {
+          const fp = x.p ? x.pago.map(k => nomP(k) + (x.pago.length > 1 ? ' ' + eur(x.p[k]).replace(' €', '') : '')).join(' + ') : x.pago.map(nomP).join(' + ') + ' (sin importe)';
+          L.fila(cols(T(x.factura || '—'), T(`${x.cli} (${x.n})`), T(x.importe != null ? eur(x.importe) : '—'), T(fp), T(x.p && x.p.efectivo ? eur(x.p.efectivo) : '', { b: true })));
+          L.raya(0.6, false, '#e2e2e2', 0.3);
+        });
+        r.cobros.forEach(c => {
+          L.fila(cols(T(c.factura), [T(c.cliente || 'Cliente sin indicar'), T('COBRO OTRO DÍA' + (c.fecha ? ' · factura del ' + c.fecha : ''), { pt: 7, b: true, color: '#6a3fb5' })], T(eur(c.importe)), T(nomP(c.fp)), T(c.fp === 'efectivo' ? eur(c.importe) : '', { b: true })));
+          L.raya(0.6, false, '#e2e2e2', 0.3);
+        });
+        pend.forEach(x => { L.fila(cols(T('—', { color: '#b3261e' }), T(`${x.cli} (${x.n})`, { color: '#b3261e' }), T(''), T('SIN ENTREGAR', { color: '#b3261e', b: true }), T(''))); L.raya(0.6, false, '#e2e2e2', 0.3); });
+        const total = fs.reduce((a, x) => a + (x.importe || 0), 0) + r.cobros.reduce((a, c) => a + c.importe, 0);
+        L.fila(cols(T('', { b: true }), T(`Subtotal ${C.nombreDe(uid)}`, { b: true }), T(eur(total), { b: true }), T(`Datáfono ${eur(r.t.datafono)} · Talón ${eur(r.t.talon)} · Transf. ${eur(r.t.transferencia)} · Firma ${eur(r.t.firma)}`, { pt: 8 }), T(eur(r.t.efectivo), { b: true })));
+        return r;
+      };
+      const resumenCh = lista => {
+        L.hueco(4); L.texto('Resumen por chófer', 11, true); L.raya(0.6, false, '#999', 0.3);
+        const c2 = (a, b, c, d, e) => [{ x: 0, w: 60, partes: [a] }, { x: 62, w: 30, al: 'right', partes: [b] }, { x: 94, w: 30, al: 'right', partes: [c] }, { x: 126, w: 26, al: 'right', partes: [d] }, { x: 156, w: 26, partes: [e] }];
+        L.fila(c2(T('Chófer', { b: true, pt: 8 }), T('Efectivo esperado', { b: true, pt: 8 }), T('Recibido', { b: true, pt: 8 }), T('Diferencia', { b: true, pt: 8 }), T('Estado', { b: true, pt: 8 }))); L.raya(0.6, false, '#999', 0.3);
+        let te = 0, tr = 0;
+        lista.forEach(({ uid, r }) => { const rec = r.val ? r.val.recibido : r.env ? r.env.total : null; te += r.t.efectivo; tr += rec || 0;
+          L.fila(c2(T(C.nombreDe(uid)), T(eur(r.t.efectivo)), T(rec == null ? '—' : eur(rec) + (r.val ? '' : ' *')), T(rec == null ? '—' : eur(rec - r.t.efectivo)), T(r.estado[0]))); L.raya(0.6, false, '#e2e2e2', 0.3); });
+        if (lista.length > 1) L.fila(c2(T('TOTAL', { b: true }), T(eur(te), { b: true }), T(eur(tr), { b: true }), T(''), T('')));
+        if (lista.some(({ r }) => !r.val && r.env)) L.texto('* Lo que dice el chófer; falta que oficina lo valide.', 7.5, false, 'left', '#555');
+      };
+      const totalesFP = lista => {
+        const t = {}; lista.forEach(({ r }) => FP.forEach(([k]) => { t[k] = (t[k] || 0) + r.t[k]; }));
+        L.hueco(4); L.texto('Totales por forma de pago', 11, true); L.raya(0.6, false, '#999', 0.3);
+        L.fila(FP.map(([k, l], i) => ({ x: i * 36.4, w: 35, partes: [T(l, { pt: 7.5, color: '#555' }), T(eur(t[k]), { b: true, pt: 10 })] })));
+      };
       if (cual === 'dia') {
         cab('Cierre de caja · resumen del día');
-        const rows = chDelDia();
-        const cols = (a, b, c, d, e) => [{ x: 0, w: 60, partes: [a] }, { x: 62, w: 28, al: 'right', partes: [b] }, { x: 92, w: 28, al: 'right', partes: [c] }, { x: 122, w: 26, al: 'right', partes: [d] }, { x: 150, w: 32, partes: [e] }];
-        L.fila(cols({ t: 'Chófer', pt: P, b: true }, { t: 'Esperado', pt: P, b: true }, { t: 'Recibido', pt: P, b: true }, { t: 'Dif.', pt: P, b: true }, { t: 'Estado', pt: P, b: true })); L.raya(1, false, '#999', 0.3);
-        let te = 0, tr = 0;
-        rows.forEach(({ ch, r }) => { const rec = r.val ? r.val.recibido : r.env ? r.env.total : null; te += r.t.efectivo; tr += rec || 0;
-          L.fila(cols({ t: `${ch.nombre} (${r.ent}/${r.fs.length} fact.)`, pt: P }, { t: eur(r.t.efectivo), pt: P }, { t: rec == null ? '—' : eur(rec), pt: P }, { t: rec == null ? '—' : eur(rec - r.t.efectivo), pt: P }, { t: r.estado[0], pt: P })); L.raya(1, false, '#ddd', 0.3); });
-        L.fila(cols({ t: 'TOTAL', pt: P, b: true }, { t: eur(te), pt: P, b: true }, { t: eur(tr), pt: P, b: true }, { t: '', pt: P }, { t: '', pt: P }));
-        L.hueco(3);
-        const t = rows.reduce((a, { r }) => { FP.forEach(([k]) => { a[k] = (a[k] || 0) + r.t[k]; }); return a; }, {});
-        L.texto('Por forma de pago: ' + FP.map(([k, l]) => `${l} ${eur(t[k])}`).join(' · '), P);
+        const lista = chDelDia().map(({ ch }) => ({ uid: ch.uid, r: bloque(ch.uid) }));
+        if (!lista.length) L.texto('Sin entregas ni cobros este día.', P);
+        resumenCh(lista); totalesFP(lista);
       } else {
-        const r = calc(cual), v = r.val, e = r.env;
         cab(`Cierre de caja · ${C.nombreDe(cual)}`);
-        L.texto(`Estado: ${r.estado[0]} · ${r.ent} entregadas · ${r.pend} sin entregar`, P, true);
-        L.texto('Efectivo esperado: ' + eur(r.t.efectivo) + ' · ' + FP.slice(1).map(([k, l]) => `${l} ${eur(r.t[k])}`).join(' · '), P); L.hueco(3);
-        const cols = (a, b, c, d) => [{ x: 0, w: 24, partes: [a] }, { x: 26, w: 70, partes: [b] }, { x: 98, w: 56, partes: [c] }, { x: 156, w: 26, al: 'right', partes: [d] }];
-        L.fila(cols({ t: 'Factura', pt: P, b: true }, { t: 'Cliente', pt: P, b: true }, { t: 'Forma de pago', pt: P, b: true }, { t: 'Importe', pt: P, b: true })); L.raya(1, false, '#999', 0.3);
-        r.fs.forEach(x => { L.fila(cols({ t: x.factura || '—', pt: 9 }, { t: `${x.cli} (${x.n})`, pt: 9 }, { t: x.ent ? x.pago.map(k => nomP(k) + (x.pago.length > 1 && x.p ? ' ' + eur(x.p[k]) : '')).join(' + ') + (v ? (v.docs && v.docs[x.n] ? ' · doc. en oficina' : ' · doc. con el chófer (P)') : '') : 'SIN ENTREGAR', pt: 9 }, { t: x.ent && x.importe != null ? eur(x.importe) : '', pt: 9 })); L.raya(1, false, '#ddd', 0.3); });
+        const r = bloque(cual), v = r.val, e = r.env;
+        resumenCh([{ uid: cual, r }]);
         L.hueco(3);
         if (e) L.texto(`Recuento del chófer (${e.hora}): ${eur(e.total)} · ${bilTxt(e.bil)}${e.nota ? ' · Nota: ' + e.nota : ''}`, P);
-        if (v) { L.texto(`Validado por ${v.nombre} a las ${v.hora}: recibido ${eur(v.recibido)} (${bilTxt(v.bil)}) · diferencia ${eur(v.dif)}`, P, true); L.texto(`Justificantes: ${v.just ? 'recibidos' : 'no'}${v.inc ? ' · Incidencia: ' + v.inc : ''}`, P); }
+        if (v) { L.texto(`Validado por ${v.nombre} a las ${v.hora}: recibido ${eur(v.recibido)} (${bilTxt(v.bil)}) · diferencia ${eur(v.dif)}`, P, true);
+          const pd = pendDocs(r, v); L.texto(`Justificantes: ${v.just ? 'recibidos' : 'no'}${pd.length ? ' · Facturas con el chófer (P): ' + pd.map(x => x.factura || 'cliente ' + x.n).join(', ') : ''}${v.inc ? ' · Incidencia: ' + v.inc : ''}`, P); }
         else L.texto('Sin validar por oficina.', P, true);
       }
     });
@@ -268,11 +351,17 @@ function cerrarHoja() { const h = document.getElementById('cj-hoja'); if (h) h.r
 export function eventosCaja(el) {
   el.addEventListener('click', e => {
     const t = e.target.closest('button'); if (!t) return; const d = t.dataset, yo = C.yo();
-    if (d.cjAbrir) { abierto = d.cjAbrir; bil = {}; coincide = true; C.refrescar(); window.scrollTo(0, 0); return; }
-    if (d.cjVolver !== undefined) { abierto = null; bil = {}; C.refrescar(); return; }
+    if (d.cjAbrir) { abierto = d.cjAbrir; bil = {}; coincide = true; cobForm = null; C.refrescar(); window.scrollTo(0, 0); return; }
+    if (d.cjVolver !== undefined) { abierto = null; bil = {}; cobForm = null; C.refrescar(); return; }
     if (d.cjPdf) { pdf(d.cjPdf); return; }
     if (d.cjFoto) { import('./visor.js?v=4').then(m => m.verFoto(d.cjFoto, d.cjFtit)); return; }
     if (d.cjEnviar !== undefined) { enviar(); return; }
+    const uidC = C.esOficina() ? abierto : yo.uid;
+    if (d.cjCnuevo !== undefined) { cobForm = { factura: '', importe: '', fp: 'efectivo', cliente: '', fecha: '', foto: null }; C.refrescar(); return; }
+    if (d.cjCcancelar !== undefined) { if (cobForm && cobForm.foto) URL.revokeObjectURL(cobForm.foto.url); cobForm = null; C.refrescar(); return; }
+    if (d.cjCfp) { cobForm.fp = d.cjCfp; C.refrescar(); return; }
+    if (d.cjCguardar !== undefined) { guardarCobro(uidC); return; }
+    if (d.cjQcob) { quitarCobro(uidC, d.cjQcob); return; }
     if (d.cjReenviar !== undefined) { const env = (cierres[yo.uid] || {}).enviado || {}; bil = { ...(env.bil || {}), _nota: env.nota || '', _editando: true }; C.refrescar(); return; }
     if (d.cjCoincide !== undefined) { coincide = d.cjCoincide === '1'; C.refrescar(); return; }
     if (d.cjDoc) { const s = docsSel[abierto] = docsSel[abierto] || {}; s[d.cjDoc] = !s[d.cjDoc]; C.refrescar(); return; }
@@ -292,10 +381,18 @@ export function eventosCaja(el) {
       if (dd) dd.innerHTML = (C.esOficina() ? `Esperado ${eur(r.t.efectivo)}` : `Debe dar <b>${eur(r.t.efectivo)}</b>`) + ` · diferencia ${difH(x - r.t.efectivo)}`;
       return;
     }
+    if (t.dataset.cjCf && cobForm) { cobForm[t.dataset.cjCf] = t.value; return; }
     if (t.id === 'cj-nota') bil._nota = t.value;
     if (t.id === 'cj-inc') docsSel['_inc_' + abierto] = t.value;
   });
-  el.addEventListener('change', e => { if (e.target.id === 'cj-just') docsSel['_just_' + abierto] = e.target.checked; });
+  el.addEventListener('change', async e => {
+    if (e.target.id === 'cj-just') docsSel['_just_' + abierto] = e.target.checked;
+    if (e.target.dataset.cjCfoto !== undefined && cobForm && e.target.files && e.target.files[0]) {
+      try { const blob = await comprimir(e.target.files[0]); if (cobForm.foto) URL.revokeObjectURL(cobForm.foto.url); cobForm.foto = { blob, url: URL.createObjectURL(blob) }; }
+      catch (x) { console.error('foto cobro', x); C.toast('No se pudo leer la foto'); }
+      C.refrescar();
+    }
+  });
 }
 // Mientras se escribe en el recuento no se vuelve a pintar (se perdería el cursor); app.js lo pregunta.
 export const escribiendo = el => { const a = document.activeElement; return !!(a && el.contains(a) && a.matches('input')); };
@@ -352,6 +449,18 @@ function css() {
 .cj-sello{border-radius:10px;padding:10px 12px;font-size:.92rem;background:var(--surface-2)}
 .btn.cj-verde{background:var(--ok);border-color:var(--ok);color:#fff}
 .cj-hist{margin:0 0 10px}
+.cj-inc{display:block;font-size:.85rem;color:var(--muted)}
+.cj-cob{background:#efe8fb;border-radius:8px;padding:8px;border-top:0;margin-top:4px;color:#16212b}
+.cj-cob .cj-cli small{color:#4c5866}
+.cj-tag{font-size:.7rem;font-weight:700;padding:1px 7px;border-radius:999px;background:#6a3fb5;color:#fff;margin-left:6px}
+.cj-quitar{border:0;background:none;color:var(--bad);font:inherit;font-weight:700;padding:0;cursor:pointer}
+.cj-btncob{border-color:#6a3fb5!important;color:#6a3fb5!important}
+.cj-cform{display:grid;gap:8px;border:2px solid #6a3fb5;border-radius:10px;padding:12px}
+.cj-dos{display:grid;grid-template-columns:minmax(0,1fr) minmax(0,1fr);gap:8px}
+.cj-fotob{display:flex;align-items:center;gap:10px;padding:8px;border:1.5px dashed var(--line);border-radius:10px;cursor:pointer;font-weight:600;font-size:.9rem}
+.cj-fotob.ok{border-style:solid;border-color:var(--ok)}
+.cj-fotob img{width:48px;height:48px;object-fit:cover;border-radius:6px}
+.cj-fotob input{display:none}
 #cj-hoja{position:fixed;inset:0;z-index:80;background:rgba(0,0,0,.45);display:flex;align-items:flex-end;justify-content:center;padding:14px}
 .cj-hoja-c{background:var(--surface);border-radius:16px;padding:16px;width:100%;max-width:520px;display:grid;gap:8px;padding-bottom:calc(16px + env(safe-area-inset-bottom,0px))}`;
   document.head.appendChild(st);
