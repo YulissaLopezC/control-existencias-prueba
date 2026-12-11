@@ -21,6 +21,13 @@
 // el total; con varias, el importe de cada una es obligatorio y la suma tiene que dar el total. Nueva forma de pago
 // «Transferencia» (no es efectivo). Datáfono y talón piden foto del justificante (opciones.subirFoto la sube a Drive).
 //   guardada también: factura, importe (número), fotos { datafono: { id, nombre }, talon: {…} }
+// Desde el 11/12/2026: VARIAS FACTURAS por entrega (un pedido puede tener varias facturas y cada una pagarse distinto).
+// Se abre con una sola factura; «＋ Añadir factura» añade otra. Cada factura: nº, importe, forma de pago y, si es datáfono
+// o talón, foto (o «usar la misma foto» de otra factura, si un solo pago cubre varias). «Firma» (a crédito) ya no se
+// combina con otras formas. La firma del cliente sigue siendo una para toda la entrega.
+//   guardada también: facturas [{ factura, importe, pago[], imp{}, fotos{} }]. Los campos de siempre (factura = nºs
+//   separados por coma, importe = total, pago = todas las formas, imp = suma por forma, fotos = la primera de cada tipo)
+//   se siguen guardando, para que todo lo que los lee siga funcionando. Las entregas antiguas = una sola factura.
 
 const ESC = s => String(s ?? '').replace(/[&<>"']/g, c => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' }[c]));
 const fQ = n => Number.isInteger(n) ? String(n) : String(+n.toFixed(3)).replace('.', ',');
@@ -28,8 +35,11 @@ const fF = id => { if (!id) return ''; const [y, m, d] = id.split('-'); return d
 const ahoraHM = () => new Date().toLocaleTimeString('es-ES', { hour: '2-digit', minute: '2-digit' });
 const CLAVE_FMT = 'entregaFormato';
 
-let D = null, O = {}, G = null, modo = 'nueva', fmt = 'tk', firma = null, obs = '', guardando = false, pago = [], imp = {};
-let factura = '', total = '', fotos = {}, fotosN = {}; // fotos: ya guardadas en Drive; fotosN: nuevas { k: { blob, url } }
+let D = null, O = {}, G = null, modo = 'nueva', fmt = 'tk', firma = null, obs = '', guardando = false;
+// Facturas de la entrega. Cada una: { factura, total (texto), pago[], imp{}, fotos (ya en Drive), fotosN (nuevas
+// { k: { blob, url } }), misma { k: índice de otra factura cuya foto se usa } }.
+const nuevaF = () => ({ factura: '', total: '', pago: [], imp: {}, fotos: {}, fotosN: {}, misma: {} });
+let facs = [nuevaF()];
 const PAGOS = [['efectivo', '💶', 'Efectivo'], ['talon', '🧾', 'Talón'], ['datafono', '💳', 'Datáfono'], ['transferencia', '🏦', 'Transferencia'], ['firma', '✍️', 'Firma']];
 const CON_FOTO = { datafono: 'Foto del justificante del datáfono', talon: 'Foto del talón' };
 // Importe escrito a mano → número (acepta «122», «122,50», «1.234,56», «122.50», «122 €»); NaN si no vale.
@@ -40,18 +50,30 @@ export const aEuros = v => {
   const x = Number(s); return Number.isFinite(x) ? Math.round(x * 100) / 100 : NaN;
 };
 export const fEur = x => Number.isFinite(x) ? x.toLocaleString('es-ES', { minimumFractionDigits: 2, maximumFractionDigits: 2 }) + ' €' : '';
-// Importe de cada forma de pago: con una sola, el total; con varias, lo escrito.
-const impDe = k => pago.length === 1 ? aEuros(total) : aEuros(imp[k]);
-function faltan() {
-  const t = aEuros(total), m = [];
-  if (!String(factura).trim()) m.push('Escribe el nº de factura.');
+// Importe de cada forma de pago de una factura: con una sola forma, el total; con varias, lo escrito.
+const impDe = (f, k) => f.pago.length === 1 ? aEuros(f.total) : aEuros(f.imp[k]);
+const numF = f => String(f.factura).trim().toUpperCase();
+const totalEntrega = () => Math.round(facs.reduce((a, f) => a + (aEuros(f.total) || 0), 0) * 100) / 100;
+// ¿Tiene foto propia (nueva o ya guardada) del tipo k?
+const fotoPropia = (f, k) => !!(f.fotosN[k] || f.fotos[k]);
+// ¿Tiene foto del tipo k, propia o «la misma de» otra factura que la tenga?
+const tieneFoto = (f, k) => fotoPropia(f, k) || (f.misma[k] != null && facs[f.misma[k]] && facs[f.misma[k]].pago.includes(k) && fotoPropia(facs[f.misma[k]], k));
+function faltanFac(f, i) {
+  const t = aEuros(f.total), m = [];
+  if (!numF(f)) m.push('Escribe el nº de factura.');
+  else if (facs.some((x, j) => j !== i && numF(x) === numF(f))) m.push(`El nº ${numF(f)} está repetido.`);
   if (!(t > 0)) m.push('Escribe el importe de la factura.');
-  if (!pago.length) m.push('Elige la forma de pago.');
-  if (pago.length > 1 && t > 0) {
-    if (pago.some(k => !(aEuros(imp[k]) > 0))) m.push('Pon el importe de cada forma de pago.');
-    else { const s = pago.reduce((a, k) => a + aEuros(imp[k]), 0); if (Math.abs(s - t) > 0.004) m.push(`Las formas de pago suman ${fEur(s)} y la factura es de ${fEur(t)}.`); }
+  if (!f.pago.length) m.push('Elige la forma de pago.');
+  if (f.pago.length > 1 && t > 0) {
+    if (f.pago.some(k => !(aEuros(f.imp[k]) > 0))) m.push('Pon el importe de cada forma de pago.');
+    else { const s = f.pago.reduce((a, k) => a + aEuros(f.imp[k]), 0); if (Math.abs(s - t) > 0.004) m.push(`Las formas de pago suman ${fEur(s)} y la factura es de ${fEur(t)}.`); }
   }
-  pago.filter(k => CON_FOTO[k] && !fotos[k] && !fotosN[k]).forEach(k => m.push(`Falta la ${CON_FOTO[k].toLowerCase()}.`));
+  f.pago.filter(k => CON_FOTO[k] && !tieneFoto(f, k)).forEach(k => m.push(`Falta la ${CON_FOTO[k].toLowerCase()}.`));
+  return m;
+}
+function faltan() {
+  const m = [];
+  facs.forEach((f, i) => faltanFac(f, i).forEach(x => m.push(facs.length > 1 ? `Factura ${i + 1}: ${x}` : x)));
   if (!firma) m.push('La firma del cliente es obligatoria para confirmar.');
   return m;
 }
@@ -69,7 +91,14 @@ const nomPago = k => (PAGOS.find(p => p[0] === k) || [, , k])[2];
 const fImp = v => { const x = Number(String(v || '').trim().replace(/\./g, '').replace(',', '.')); return Number.isFinite(x) && x > 0 ? x.toFixed(2).replace('.', ',') + ' €' : ''; };
 export const textoPago = (ps, im) => (ps || []).map(k => nomPago(k) + ((ps || []).length > 1 && im && fImp(im[k]) ? ' ' + fImp(im[k]) : '')).join(' + ');
 // Texto de factura e importe para el papel y la pantalla («Factura H5956 · 122,00 €»).
-const textoFactura = () => [String(factura).trim() && 'Factura ' + String(factura).trim().toUpperCase(), aEuros(total) > 0 && fEur(aEuros(total))].filter(Boolean).join(' · ');
+const textoFactura = f => [numF(f) && 'Factura ' + numF(f), aEuros(f.total) > 0 && fEur(aEuros(f.total))].filter(Boolean).join(' · ');
+// Líneas del cobro para el papel y la pantalla. Con una factura, igual que siempre (factura e importe; forma de pago).
+// Con varias, una línea por factura con su forma de pago y al final el total.
+function lineasCobro() {
+  if (facs.length === 1) { const f = facs[0]; return [textoFactura(f), f.pago.length ? 'Forma de pago: ' + textoPago(f.pago, impPapel(f)) : ''].filter(Boolean); }
+  const ls = facs.map(f => [textoFactura(f), f.pago.length ? textoPago(f.pago, impPapel(f)) : ''].filter(Boolean).join(' · ')).filter(Boolean);
+  return ls.length ? [...ls, `Total: ${fEur(totalEntrega())} (${facs.length} facturas)`] : [];
+}
 const quienEntrega = () => modo === 'ver' ? (G && G.nombre) || '' : O.yoNombre || '';
 try { fmt = localStorage.getItem(CLAVE_FMT) === 'a4' ? 'a4' : 'tk'; } catch (e) { /* sin almacenamiento: ticket */ }
 const horaPapel = () => (modo === 'ver' && G && G.hora) || ahoraHM();
@@ -157,7 +186,13 @@ body.ent-abierta{overflow:hidden}
 #ent-hoja .ent-imps label{display:grid;gap:4px;font-size:.85rem;font-weight:600;color:var(--muted,#5d6b78)}
 #ent-hoja .ent-imp-in{width:100%;min-height:44px;padding:10px;border:1px solid var(--line);border-radius:8px;background:var(--surface);color:var(--fg);font:inherit;font-size:16px}
 #ent-hoja .ent-aviso{margin-top:6px;padding:10px 12px;border-radius:10px;background:var(--warn-bg,#fff1d9);color:var(--fg);border:1.5px solid var(--warn,#a35f00)}
-#ent-hoja .btn.ent-rojo-lleno{background:var(--bad);border-color:var(--bad);color:#fff}`;
+#ent-hoja .btn.ent-rojo-lleno{background:var(--bad);border-color:var(--bad);color:#fff}
+#ent-hoja .ent-facc{border:1px solid var(--line);border-radius:12px;background:var(--surface);padding:10px 12px;margin-top:10px}
+#ent-hoja .ent-facc .ent-l{margin:10px 0 6px}
+#ent-hoja .ent-facc-h{display:flex;align-items:center;justify-content:space-between;gap:8px;margin-bottom:8px}
+#ent-hoja .ent-quitfac{border:0;background:none;color:var(--bad);font:inherit;font-weight:700;min-height:36px;padding:0 4px;cursor:pointer}
+#ent-hoja .ent-misma{width:100%;min-height:44px;border:1px solid var(--line);border-radius:8px;background:var(--surface-2);color:var(--fg);font:inherit;font-size:16px;padding:0 8px}
+#ent-hoja .ent-totfac{margin:8px 0 0;padding:10px 12px;border-radius:10px;border:2px solid var(--accent,#1d4e89);font-weight:700}`;
   document.head.appendChild(st);
 }
 
@@ -185,8 +220,7 @@ function papelA4() {
     <div>Día de servicio: <b>${fF(D.fecha)}</b> · Chófer: ${ESC(D.chofer || '—')}</div>
     <table><thead><tr><th>Cant.</th><th>Artículo</th><th>Ref.</th></tr></thead><tbody>${filas}</tbody></table>
     <p style="margin:8px 0 0"><b>Líneas: ${D.lineas.length} · Bultos: ${fQ(bultos())}</b></p>
-    ${textoFactura() ? `<p style="margin:8px 0 0"><b>${ESC(textoFactura())}</b></p>` : ''}
-    ${pago.length ? `<p style="margin:8px 0 0"><b>Forma de pago:</b> ${ESC(textoPago(pago, impPapel()))}</p>` : ''}
+    ${lineasCobro().map(t => `<p style="margin:8px 0 0"><b>${ESC(t)}</b></p>`).join('')}
     ${quienEntrega() && quienEntrega() !== D.chofer ? `<p style="margin:4px 0 0">Entregado por: ${ESC(quienEntrega())}</p>` : ''}
     ${obs ? `<p style="margin:8px 0 0"><b>Observaciones:</b> ${ESC(obs)}</p>` : ''}
     <p style="margin:12px 0 4px">Recibí conforme · ${fF(D.fecha)} ${horaPapel()}</p><div class="ent-firma">${firmaHTML()}</div></div>`;
@@ -201,14 +235,13 @@ function papelTicket(copia) {
     <div class="b">Líneas: ${D.lineas.length} · Bultos: ${fQ(bultos())}</div>
     <div>Chófer: ${ESC(D.chofer || '—')}</div><div>Entregado: ${fF(D.fecha)} ${horaPapel()}</div>
     ${quienEntrega() && quienEntrega() !== D.chofer ? `<div>Entregado por: ${ESC(quienEntrega())}</div>` : ''}
-    ${textoFactura() ? `<div class="b">${ESC(textoFactura())}</div>` : ''}
-    ${pago.length ? `<div class="b">Forma de pago: ${ESC(textoPago(pago, impPapel()))}</div>` : ''}
+    ${lineasCobro().map(t => `<div class="b">${ESC(t)}</div>`).join('')}
     ${obs ? `<hr><div class="b">Observaciones:</div><div>${ESC(obs)}</div>` : ''}<hr>
     <div>Recibí conforme:</div><div class="ent-firma">${firmaHTML()}</div><div class="c" style="margin-top:2mm">Gracias</div></div>`;
 }
 const papel = () => fmt === 'a4' ? papelA4() : papelTicket('');
 // Importes por forma de pago para el papel (con una sola forma no hace falta repetir el total).
-function impPapel() { const o = {}; if (pago.length > 1) pago.forEach(k => { const x = aEuros(imp[k]); if (x > 0) o[k] = String(x).replace('.', ','); }); return o; }
+function impPapel(f) { const o = {}; if (f.pago.length > 1) f.pago.forEach(k => { const x = aEuros(f.imp[k]); if (x > 0) o[k] = String(x).replace('.', ','); }); return o; }
 
 
 /* ---------- pantalla ---------- */
@@ -216,9 +249,10 @@ export function cerrarEntrega() {
   const el = document.getElementById('ent-hoja'); if (el) el.remove();
   document.body.classList.remove('ent-abierta');
   if (pdf) { URL.revokeObjectURL(pdf.url); pdf.pags.forEach(u => URL.revokeObjectURL(u)); pdf = null; }
-  D = null; O = {}; G = null; firma = null; obs = ''; guardando = false; pago = []; imp = {};
-  Object.values(fotosN).forEach(f => URL.revokeObjectURL(f.url)); factura = ''; total = ''; fotos = {}; fotosN = {};
+  D = null; O = {}; G = null; firma = null; obs = ''; guardando = false;
+  soltarFotosN(); facs = [nuevaF()];
 }
+const soltarFotosN = () => facs.forEach(f => { Object.values(f.fotosN).forEach(x => URL.revokeObjectURL(x.url)); f.fotosN = {}; });
 export function abrirEntrega(datos, opciones = {}) {
   cerrarEntrega(); css();
   O = opciones || {}; G = O.guardada || null;
@@ -244,7 +278,10 @@ function montar() {
   el.querySelector('#ent-tit').textContent = (modo === 'ver' ? '✓ Entrega firmada · ' : modo === 'corregir' ? '✏️ Corregir entrega · ' : '🧾 Confirmar entrega · ') + D.cliente;
   if (modo === 'ver') {
     const h = (G.historial || []).map(x => `${({ corregida: 'Corregida', deshecha: 'Deshecha' })[x.accion] || 'Confirmada'} por ${ESC(x.nombre)} · ${ESC(x.hora || '')}`);
-    c.innerHTML = `<div class="ent-sello">✓ Entregado ${ESC(G.hora || '')} · confirmado por ${ESC(G.nombre || '')}${textoFactura() ? `<br>${ESC(textoFactura())}` : ''}${pago.length ? `<br>Forma de pago: ${ESC(textoPago(pago, impPapel()))}` : ''}${Object.keys(fotos).length ? `<br>${Object.entries(fotos).map(([k, f]) => `<button type="button" class="ent-verfoto" data-ent-fid="${ESC(f.id)}" data-ent-ftit="${ESC(nomPago(k) + ' · ' + D.cliente)}">📎 ${ESC(nomPago(k))}</button>`).join(' ')}` : ''}</div>
+    // fotos de justificantes de todas las facturas (sin repetir la que se usa en varias)
+    const vistas = new Set(), fts = [];
+    facs.forEach(f => Object.entries(f.fotos).forEach(([k, x]) => { if (!x || !x.id || vistas.has(x.id)) return; vistas.add(x.id); fts.push({ k, x, num: numF(f) }); }));
+    c.innerHTML = `<div class="ent-sello"><span>✓ Entregado ${ESC(G.hora || '')} · confirmado por ${ESC(G.nombre || '')}${lineasCobro().map(t => `<br>${ESC(t)}`).join('')}${fts.length ? `<br>${fts.map(({ k, x, num }) => `<button type="button" class="ent-verfoto" data-ent-fid="${ESC(x.id)}" data-ent-ftit="${ESC(nomPago(k) + ' · ' + (facs.length > 1 && num ? num + ' · ' : '') + D.cliente)}">📎 ${ESC(nomPago(k))}${facs.length > 1 && num ? ' ' + ESC(num) : ''}</button>`).join(' ')}` : ''}</span></div>
       ${h.length ? `<p class="ent-hist">${h.join('<br>')}</p>` : ''}
       ${selFormato()}
       <div class="ent-prev" id="ent-prev"></div>
@@ -260,15 +297,10 @@ function montar() {
     const confirma = O.puede || modo === 'corregir';
     c.innerHTML = `${selFormato()}
       ${O.otro && modo === 'nueva' ? `<div class="ent-aviso">Este cliente lo lleva <b>${ESC(O.otro)}</b>. Puedes confirmarlo tú: quedará guardado que lo confirmaste ${ESC(O.yoNombre || 'tú')}.</div>` : ''}
-      ${confirma ? `<span class="ent-l">Factura</span>
-      <div class="ent-fac"><label>Nº de factura<input class="ent-imp-in" id="ent-factura" maxlength="30" autocapitalize="characters" placeholder="Ej.: H5956" value="${ESC(factura)}"></label>
-        <label>Importe total (€)<input class="ent-imp-in" id="ent-total" inputmode="decimal" maxlength="12" placeholder="0,00" value="${ESC(total)}"></label></div>
-      <p class="ent-hint">Obligatorios. Cuando la app esté conectada con ADZ, saldrán solos.</p>
-      <span class="ent-l">Forma de pago</span>
-      <div class="ent-pago" role="group" aria-label="Forma de pago">${PAGOS.map(([k, i, t]) => `<button type="button" data-ent-pago="${k}"><span>${i}</span>${t}</button>`).join('')}</div>
-      <div class="ent-imps" id="ent-imps"></div><p class="ent-suma" id="ent-suma" hidden></p>
-      <div class="ent-fotos" id="ent-fotos"></div>
-      <p class="ent-hint" style="margin-top:0">Obligatoria. Si paga con más de una, tócalas y pon el importe de cada una: tienen que sumar el total.</p>` : ''}
+      ${confirma ? `<div id="ent-facs"></div>
+      <button type="button" class="btn ghost" data-ent-addfac style="margin-top:8px">＋ Añadir factura</button>
+      <p class="ent-hint">Nº, importe y forma de pago obligatorios (cuando la app esté conectada con ADZ, saldrán solos). Si el pedido tiene varias facturas, añade una por cada una. Si una factura se paga con más de una forma, tócalas y pon el importe de cada una. «Firma» (a crédito) no se combina con otras.</p>
+      <p class="ent-totfac" id="ent-totfac" hidden></p>` : ''}
       <label class="ent-l" for="ent-obs">Observaciones <small style="font-weight:400">(opcional, salen en el papel)</small></label>
       <textarea id="ent-obs" maxlength="300" placeholder="Ej.: falta 1 burrata, se entrega mañana">${ESC(obs)}</textarea>
       <div class="ent-prev" id="ent-prev"></div>
@@ -294,30 +326,46 @@ function pintar() {
   el.querySelector('#ent-hint').textContent = fmt === 'tk'
     ? 'Se genera un PDF del ticket (58 mm). Desde «Compartir» lo mandas a la app de la impresora, por WhatsApp o a «Imprimir».'
     : 'Se genera un PDF en A4 para compartirlo o imprimirlo desde «Compartir».';
-  el.querySelectorAll('[data-ent-pago]').forEach(x => x.setAttribute('aria-pressed', String(pago.includes(x.dataset.entPago))));
-  const ims = el.querySelector('#ent-imps');
-  if (ims) {
-    const quiere = pago.length > 1 ? pago.join(',') : '';
-    if (ims.dataset.k !== quiere) { ims.dataset.k = quiere; ims.innerHTML = pago.length > 1 ? pago.map(k => `<label><span>${ESC(nomPago(k))} (€)</span><input class="ent-imp-in" inputmode="decimal" maxlength="12" data-ent-imp="${k}" value="${ESC(imp[k] || '')}" placeholder="0,00"></label>`).join('') : ''; }
+  // Tarjetas de las facturas: se vuelven a dibujar solo si cambia algo de su estructura (formas de pago, fotos,
+  // número de facturas), nunca mientras se escribe en un campo (se perdería el cursor).
+  const lf = el.querySelector('#ent-facs');
+  if (lf) {
+    const quiere = facs.map(f => [f.pago.join(','), Object.keys(f.fotosN).join(','), Object.keys(f.fotos).join(','), JSON.stringify(f.misma)].join(';')).join('|');
+    if (lf.dataset.k !== quiere) { lf.dataset.k = quiere; lf.innerHTML = facs.map(tarjetaFac).join(''); }
+    facs.forEach((f, i) => {
+      const su = lf.querySelector(`#ent-suma-${i}`); if (!su) return;
+      const t = aEuros(f.total), s = f.pago.length > 1 ? f.pago.reduce((a, k) => a + (aEuros(f.imp[k]) || 0), 0) : NaN;
+      su.hidden = !(f.pago.length > 1 && t > 0);
+      if (!su.hidden) { const ok = Math.abs(s - t) < 0.005; su.className = 'ent-suma ' + (ok ? 'ok' : 'no'); su.textContent = `Suman ${fEur(s)} de ${fEur(t)}${ok ? ' ✓' : ''}`; }
+    });
   }
-  const su = el.querySelector('#ent-suma');
-  if (su) {
-    const t = aEuros(total), s = pago.length > 1 ? pago.reduce((a, k) => a + (aEuros(imp[k]) || 0), 0) : NaN;
-    su.hidden = !(pago.length > 1 && t > 0);
-    if (!su.hidden) { const ok = Math.abs(s - t) < 0.005; su.className = 'ent-suma ' + (ok ? 'ok' : 'no'); su.textContent = `Suman ${fEur(s)} de ${fEur(t)}${ok ? ' ✓' : ''}`; }
-  }
-  const fs = el.querySelector('#ent-fotos');
-  if (fs) {
-    const quiere = pago.filter(k => CON_FOTO[k]).map(k => k + (fotosN[k] ? ':n' : fotos[k] ? ':g' : '')).join(',');
-    if (fs.dataset.k !== quiere) {
-      fs.dataset.k = quiere;
-      fs.innerHTML = pago.filter(k => CON_FOTO[k]).map(k => { const n = fotosN[k], g = fotos[k];
-        return `<label class="ent-foto${n || g ? ' ok' : ''}">${n ? `<img src="${n.url}" alt="">` : ''}<span>${n || g ? '✓ ' : '📷 '}${ESC(CON_FOTO[k])}${n || g ? '' : ' (obligatoria)'}</span><b style="color:var(--accent,#1d4e89)">${n || g ? 'Cambiar' : 'Hacer foto'}</b><input type="file" accept="image/*" capture="environment" data-ent-foto="${k}"></label>`; }).join('');
-    }
-  }
+  const tf = el.querySelector('#ent-totfac');
+  if (tf) { tf.hidden = facs.length < 2; if (!tf.hidden) tf.textContent = `Total de la entrega: ${fEur(totalEntrega())} · ${facs.length} facturas`; }
   const b = el.querySelector('[data-ent-confirmar]'), falta = faltan();
   if (b) { b.disabled = !!falta.length || guardando; b.textContent = guardando ? 'Guardando…' : '✓ ' + (modo === 'corregir' ? 'Guardar corrección' : 'Confirmar entrega'); }
   const h = el.querySelector('#ent-conf-h'); if (h) h.textContent = falta.join(' ');
+}
+
+// Una tarjeta por factura: nº, importe, forma de pago, importe de cada forma (si hay varias) y fotos.
+function tarjetaFac(f, i) {
+  const varias = facs.length > 1;
+  const imps = f.pago.length > 1 ? `<div class="ent-imps">${f.pago.map(k => `<label><span>${ESC(nomPago(k))} (€)</span><input class="ent-imp-in" inputmode="decimal" maxlength="12" data-ent-imp="${k}" data-i="${i}" value="${ESC(f.imp[k] || '')}" placeholder="0,00"></label>`).join('')}</div>` : '';
+  const fotosH = f.pago.filter(k => CON_FOTO[k]).map(k => {
+    const n = f.fotosN[k], g = f.fotos[k], m = f.misma[k] != null && !n && !g ? f.misma[k] : null;
+    // otras facturas con foto propia de ese tipo: se puede usar la misma (un solo pago para varias facturas)
+    const otras = facs.map((x, j) => ({ x, j })).filter(({ x, j }) => j !== i && x.pago.includes(k) && fotoPropia(x, k));
+    return `<label class="ent-foto${n || g || m != null ? ' ok' : ''}">${n ? `<img src="${n.url}" alt="">` : ''}<span>${n || g ? '✓ ' : m != null ? '✓ ' : '📷 '}${ESC(CON_FOTO[k])}${m != null ? ` (la misma de la factura ${m + 1})` : n || g ? '' : ' (obligatoria)'}</span><b style="color:var(--accent,#1d4e89)">${n || g ? 'Cambiar' : 'Hacer foto'}</b><input type="file" accept="image/*" capture="environment" data-ent-foto="${k}" data-i="${i}"></label>
+      ${!n && !g && otras.length ? `<select class="ent-misma" data-ent-misma="${k}" data-i="${i}" aria-label="Usar la misma foto de otra factura"><option value="">…o usar la misma foto de otra factura</option>${otras.map(({ x, j }) => `<option value="${j}"${m === j ? ' selected' : ''}>Factura ${j + 1}${numF(x) ? ' · ' + ESC(numF(x)) : ''}</option>`).join('')}</select>` : ''}`;
+  }).join('');
+  return `<div class="ent-facc">
+    <div class="ent-facc-h"><span class="ent-l" style="margin:0">${varias ? `Factura ${i + 1}` : 'Factura'}</span>${varias ? `<button type="button" class="ent-quitfac" data-ent-quitfac="${i}">Quitar</button>` : ''}</div>
+    <div class="ent-fac"><label>Nº de factura<input class="ent-imp-in" data-ent-ff="factura" data-i="${i}" maxlength="30" autocapitalize="characters" placeholder="Ej.: H5956" value="${ESC(f.factura)}"></label>
+      <label>Importe (€)<input class="ent-imp-in" data-ent-ff="total" data-i="${i}" inputmode="decimal" maxlength="12" placeholder="0,00" value="${ESC(f.total)}"></label></div>
+    <span class="ent-l">Forma de pago</span>
+    <div class="ent-pago" role="group" aria-label="Forma de pago${varias ? ' de la factura ' + (i + 1) : ''}">${PAGOS.map(([k, ic, t]) => `<button type="button" data-ent-pago="${k}" data-i="${i}" aria-pressed="${f.pago.includes(k)}"><span>${ic}</span>${t}</button>`).join('')}</div>
+    ${imps}<p class="ent-suma" id="ent-suma-${i}" hidden></p>
+    ${fotosH ? `<div class="ent-fotos">${fotosH}</div>` : ''}
+  </div>`;
 }
 
 /* ---------- firma con el dedo ---------- */
@@ -358,17 +406,29 @@ async function confirmar() {
   const corr = modo === 'corregir', err = document.getElementById('ent-err');
   guardando = true; if (err) err.hidden = true; pintar();
   try {
-    // importes por forma de pago, siempre como «12,50» (con una sola forma, el total)
-    const impG = {}; pago.forEach(k => { impG[k] = impDe(k).toFixed(2).replace('.', ','); });
-    // fotos: las nuevas se suben a Drive; las ya guardadas de formas que siguen elegidas se mantienen
-    const fotosG = {};
-    for (const k of pago.filter(x => CON_FOTO[x])) {
-      if (fotosN[k]) { if (typeof O.subirFoto !== 'function') throw new Error('No se pueden subir fotos.'); fotosG[k] = await O.subirFoto(fotosN[k].blob, nomPago(k), String(factura).trim().toUpperCase()); }
-      else if (fotos[k]) fotosG[k] = fotos[k];
+    // Cada factura: importes por forma de pago, siempre como «12,50» (con una sola forma, el total).
+    // Fotos: las nuevas se suben a Drive; las ya guardadas de formas que siguen elegidas se mantienen; las
+    // «misma foto de otra factura» se resuelven al final, cuando ya están subidas las propias.
+    const lista = [];
+    for (const f of facs) {
+      const impG = {}; f.pago.forEach(k => { impG[k] = impDe(f, k).toFixed(2).replace('.', ','); });
+      const fotosG = {};
+      for (const k of f.pago.filter(x => CON_FOTO[x])) {
+        if (f.fotosN[k]) { if (typeof O.subirFoto !== 'function') throw new Error('No se pueden subir fotos.'); fotosG[k] = await O.subirFoto(f.fotosN[k].blob, nomPago(k), numF(f)); }
+        else if (f.fotos[k]) fotosG[k] = f.fotos[k];
+      }
+      lista.push({ factura: numF(f), importe: aEuros(f.total), pago: [...f.pago], imp: impG, fotos: fotosG });
     }
-    G = await O.guardar({ firma, obs, fmt: fmt === 'a4' ? 'A4' : 'Ticket', hora: corr && G ? G.hora : ahoraHM(), lineas: D.lineas, chofer: D.chofer || '', pago: [...pago], imp: impG,
-      factura: String(factura).trim().toUpperCase(), importe: aEuros(total), fotos: fotosG }, corr);
-    Object.values(fotosN).forEach(f => URL.revokeObjectURL(f.url)); fotosN = {};
+    facs.forEach((f, i) => Object.entries(f.misma).forEach(([k, j]) => { if (f.pago.includes(k) && !lista[i].fotos[k] && lista[j] && lista[j].fotos[k]) lista[i].fotos[k] = lista[j].fotos[k]; }));
+    // Campos de siempre (los leen el sello, Resumen, etc.): nºs juntos, total, todas las formas, suma por forma y
+    // la primera foto de cada tipo. Con una sola factura quedan exactamente como antes.
+    const sumaImp = {}, fotosT = {};
+    lista.forEach(x => { x.pago.forEach(k => { sumaImp[k] = (sumaImp[k] || 0) + aEuros(x.imp[k]); }); Object.entries(x.fotos).forEach(([k, v]) => { if (!fotosT[k]) fotosT[k] = v; }); });
+    const pagoT = PAGOS.map(p => p[0]).filter(k => k in sumaImp);
+    const impT = {}; pagoT.forEach(k => { impT[k] = sumaImp[k].toFixed(2).replace('.', ','); });
+    G = await O.guardar({ firma, obs, fmt: fmt === 'a4' ? 'A4' : 'Ticket', hora: corr && G ? G.hora : ahoraHM(), lineas: D.lineas, chofer: D.chofer || '', pago: pagoT, imp: impT,
+      factura: lista.map(x => x.factura).join(', '), importe: totalEntrega(), fotos: fotosT, facturas: lista }, corr);
+    soltarFotosN();
     guardando = false; modo = 'ver'; cargarG(); montar();
     if (!corr) preguntar(`<p><b>✓ Entrega guardada</b></p><p class="ent-hint">${ESC(D.cliente)} · ${ESC(G.hora || '')}. ¿Generar el PDF ahora? Siempre lleva la copia de reparto.</p>
       <button type="button" class="btn" data-ent-resp="2">Sí, con copia para el cliente</button>
@@ -467,8 +527,7 @@ function ticketPdf(copia, im) {
   L.raya();
   L.texto(`Líneas: ${D.lineas.length} · Bultos: ${fQ(bultos())}`, P, true); L.texto(`Chófer: ${D.chofer || '—'}`, P); L.texto(`Entregado: ${fF(D.fecha)} ${horaPapel()}`, P);
   if (quienEntrega() && quienEntrega() !== D.chofer) L.texto(`Entregado por: ${quienEntrega()}`, P);
-  if (textoFactura()) L.texto(textoFactura(), P, true);
-  if (pago.length) L.texto(`Forma de pago: ${textoPago(pago, impPapel())}`, P, true);
+  lineasCobro().forEach(t => L.texto(t, P, true));
   if (obs) { L.raya(); L.texto('Observaciones:', P, true); L.texto(obs, P); }
   L.raya(); L.texto('Recibí conforme:', P); L.img(im, L.w, 18); L.hueco(2); L.texto('Gracias', P, false, 'center');
   return aCanvas(L);
@@ -484,8 +543,7 @@ function a4Pdf(copia, im) {
   L.fila(cols({ t: 'Cant.', pt: P, b: true }, [{ t: 'Artículo', pt: P, b: true }], { t: 'Ref.', pt: P, b: true })); L.raya(1, false, '#999', 0.3);
   D.lineas.forEach(l => { L.fila(cols({ t: lineaQ(l), pt: P, b: true }, [{ t: l.desc, pt: P }, ...notaLinea(l).map(x => ({ t: `(${x})`, pt: 8.5 }))], { t: l.ref, pt: P })); L.raya(1, false, '#ccc', 0.3); });
   L.hueco(2); L.texto(`Líneas: ${D.lineas.length} · Bultos: ${fQ(bultos())}`, P, true);
-  if (textoFactura()) { L.hueco(1); L.texto(textoFactura(), P, true); }
-  if (pago.length) { L.hueco(1); L.texto(`Forma de pago: ${textoPago(pago, impPapel())}`, P, true); }
+  lineasCobro().forEach(t => { L.hueco(1); L.texto(t, P, true); });
   if (quienEntrega() && quienEntrega() !== D.chofer) L.texto(`Entregado por: ${quienEntrega()}`, P);
   if (obs) { L.hueco(2); L.texto('Observaciones: ' + obs, P); }
   L.hueco(4); L.texto(`Recibí conforme · ${fF(D.fecha)} ${horaPapel()}`, P); L.hueco(1);
@@ -560,7 +618,7 @@ document.addEventListener('click', e => {
   if (!document.getElementById('ent-hoja')) return;
   const r = e.target.closest('[data-ent-resp]');
   if (r) { const cb = respuesta; respuesta = null; r.closest('.ent-pide').remove(); if (cb) cb(r.dataset.entResp); return; }
-  if (e.target.closest('[data-ent-cerrar]')) { if (modo === 'corregir') { modo = 'ver'; Object.values(fotosN).forEach(f => URL.revokeObjectURL(f.url)); fotosN = {}; cargarG(); D.lineas = G.lineas || D.lineas; montar(); } else cerrarEntrega(); return; }
+  if (e.target.closest('[data-ent-cerrar]')) { if (modo === 'corregir') { modo = 'ver'; soltarFotosN(); cargarG(); D.lineas = G.lineas || D.lineas; montar(); } else cerrarEntrega(); return; }
   const f = e.target.closest('[data-ent-fmt]');
   if (f) { fmt = f.dataset.entFmt; try { localStorage.setItem(CLAVE_FMT, fmt); } catch (x) { /* */ } pintar(); return; }
   if (e.target.closest('[data-ent-borrar]')) {
@@ -576,27 +634,55 @@ document.addEventListener('click', e => {
   const vf = e.target.closest('.ent-verfoto');
   if (vf) { import('./visor.js?v=4').then(m => m.verFoto(vf.dataset.entFid, vf.dataset.entFtit)); return; }
   const pg = e.target.closest('[data-ent-pago]');
-  if (pg) { const k = pg.dataset.entPago; pago = pago.includes(k) ? pago.filter(x => x !== k) : PAGOS.map(p => p[0]).filter(x => x === k || pago.includes(x)); pintar(); return; }
+  if (pg) {
+    const f = facs[+pg.dataset.i]; if (!f) return; const k = pg.dataset.entPago;
+    // «Firma» (a crédito) va sola: elegirla quita las demás y elegir otra quita «Firma».
+    if (f.pago.includes(k)) f.pago = f.pago.filter(x => x !== k);
+    else if (k === 'firma') f.pago = ['firma'];
+    else f.pago = PAGOS.map(p => p[0]).filter(x => x !== 'firma' && (x === k || f.pago.includes(x)));
+    pintar(); return;
+  }
+  if (e.target.closest('[data-ent-addfac]')) { facs.push(nuevaF()); pintar(); const ins = document.querySelectorAll('#ent-facs [data-ent-ff="factura"]'); if (ins.length) ins[ins.length - 1].focus(); return; }
+  const qf = e.target.closest('[data-ent-quitfac]');
+  if (qf) {
+    const i = +qf.dataset.entQuitfac, f = facs[i]; if (!f || facs.length < 2) return;
+    const quitar = () => {
+      Object.values(f.fotosN).forEach(x => URL.revokeObjectURL(x.url)); facs.splice(i, 1);
+      // las que usaban «la misma foto» de la factura quitada se quedan sin foto; los índices posteriores bajan uno
+      facs.forEach(x => Object.keys(x.misma).forEach(k => { const j = x.misma[k]; if (j === i) delete x.misma[k]; else if (j > i) x.misma[k] = j - 1; }));
+      pintar();
+    };
+    if (!numF(f) && !f.total && !f.pago.length) { quitar(); return; }
+    preguntar(`<p><b>¿Quitar la factura ${i + 1}${numF(f) ? ' (' + ESC(numF(f)) + ')' : ''}?</b></p>
+      <button type="button" class="btn ent-rojo-lleno" data-ent-resp="si">Sí, quitar</button>
+      <button type="button" class="btn ghost" data-ent-resp="no">No</button>`, v => { if (v === 'si') quitar(); });
+    return;
+  }
   if (e.target.closest('[data-ent-corregir]')) { modo = 'corregir'; D.lineas = O.lineasAhora || D.lineas; D.chofer = O.choferAhora ?? D.chofer; montar(); return; }
   if (e.target.closest('[data-ent-deshacer]')) { deshacer(); return; }
   if (e.target.closest('[data-ent-imprimir]')) { pedirCopias(); return; }
 });
 document.addEventListener('input', e => {
   if (e.target.id === 'ent-obs') { obs = e.target.value.trim(); pintar(); }
-  else if (e.target.dataset && e.target.dataset.entImp) { imp[e.target.dataset.entImp] = e.target.value; pintar(); }
-  else if (e.target.id === 'ent-factura') { factura = e.target.value; pintar(); }
-  else if (e.target.id === 'ent-total') { total = e.target.value; pintar(); }
+  else if (e.target.dataset && e.target.dataset.entImp) { const f = facs[+e.target.dataset.i]; if (f) { f.imp[e.target.dataset.entImp] = e.target.value; pintar(); } }
+  else if (e.target.dataset && e.target.dataset.entFf) { const f = facs[+e.target.dataset.i]; if (f) { f[e.target.dataset.entFf] = e.target.value; pintar(); } }
 });
 document.addEventListener('change', async e => {
-  const k = e.target.dataset && e.target.dataset.entFoto; if (!k || !e.target.files || !e.target.files[0]) return;
-  try { const blob = await comprimir(e.target.files[0]); if (fotosN[k]) URL.revokeObjectURL(fotosN[k].url); fotosN[k] = { blob, url: URL.createObjectURL(blob) }; }
+  const d = e.target.dataset || {};
+  if (d.entMisma) { const f = facs[+d.i]; if (!f) return; if (e.target.value === '') delete f.misma[d.entMisma]; else f.misma[d.entMisma] = +e.target.value; pintar(); return; }
+  const k = d.entFoto, f = facs[+d.i]; if (!k || !f || !e.target.files || !e.target.files[0]) return;
+  try { const blob = await comprimir(e.target.files[0]); if (f.fotosN[k]) URL.revokeObjectURL(f.fotosN[k].url); f.fotosN[k] = { blob, url: URL.createObjectURL(blob) }; delete f.misma[k]; }
   catch (x) { console.error('foto', x); const h = document.getElementById('ent-conf-h'); if (h) h.textContent = 'No se pudo leer la foto. Inténtalo otra vez.'; }
   pintar();
 });
-// Al ver o corregir una entrega guardada se cargan sus datos (las de antes del 09/12 no tienen factura ni importe).
+// Al ver o corregir una entrega guardada se cargan sus datos (las de antes del 09/12 no tienen factura ni importe;
+// las de antes del 11/12 no tienen «facturas»: son una sola factura con los campos de siempre).
+const aTexto = x => Number.isFinite(x) ? String(x).replace('.', ',') : '';
 function cargarG() {
-  firma = G.firma || null; obs = G.obs || ''; pago = [...(G.pago || [])]; imp = { ...(G.imp || {}) };
-  factura = G.factura || ''; total = Number.isFinite(G.importe) ? String(G.importe).replace('.', ',') : ''; fotos = { ...(G.fotos || {}) };
-  if (pago.length === 1) imp = {};
+  firma = G.firma || null; obs = G.obs || '';
+  const lista = Array.isArray(G.facturas) && G.facturas.length ? G.facturas : [{ factura: G.factura, importe: G.importe, pago: G.pago, imp: G.imp, fotos: G.fotos }];
+  soltarFotosN();
+  facs = lista.map(x => { const pago = [...(x.pago || [])];
+    return { factura: x.factura || '', total: aTexto(x.importe), pago, imp: pago.length === 1 ? {} : { ...(x.imp || {}) }, fotos: { ...(x.fotos || {}) }, fotosN: {}, misma: {} }; });
 }
 addEventListener('keydown', e => { if (e.key === 'Escape' && document.getElementById('ent-hoja') && !document.querySelector('.ent-pide')) cerrarEntrega(); });

@@ -78,7 +78,7 @@ let caja = null, cajaCargando = null;
 function conCaja(fn) {
   if (!yo) return;
   if (caja) { fn(caja); return; }
-  if (!cajaCargando) cajaCargando = import('./cierre.js?v=3').then(m => {
+  if (!cajaCargando) cajaCargando = import('./cierre.js?v=4').then(m => {
     m.initCierre({ yo: () => yo, esOficina: () => esOficina(), fecha: () => fecha, entregas: () => entregas, clientes: () => clientesDia(), chofCli, choferes, esUrgente, nombreDe, colorDe, entregaHecha,
       firma, subirCobro, toast: t => toast(t), refrescar: () => { if (vista() === 'caja') renderCajaV(); } });
     m.eventosCaja($('#caja')); caja = m; return m; })
@@ -132,7 +132,8 @@ const entregaHecha = n => { const e = entregas[String(n)]; return e && e.estado 
 const entOtro = e => !!(e && e.choferUid && e.uid && e.uid !== e.choferUid && !esUrgente(e.choferUid));
 const PAGO_N = { efectivo: 'Efectivo', talon: 'Talón', datafono: 'Datáfono', transferencia: 'Transferencia', firma: 'Firma' };
 // Factura e importe de la entrega (desde el 09/12/2026): «Factura H5956 · 122,00 €».
-const facTxt = e => !e ? '' : [e.factura && 'Factura ' + e.factura, Number.isFinite(e.importe) && e.importe > 0 && e.importe.toLocaleString('es-ES', { minimumFractionDigits: 2, maximumFractionDigits: 2 }) + ' €'].filter(Boolean).join(' · ');
+// Con varias facturas (desde el 11/12/2026): «Facturas H5956, H5957 · 205,50 €» (importe = total de la entrega).
+const facTxt = e => !e ? '' : [e.factura && ((e.facturas || []).length > 1 ? 'Facturas ' : 'Factura ') + e.factura, Number.isFinite(e.importe) && e.importe > 0 && e.importe.toLocaleString('es-ES', { minimumFractionDigits: 2, maximumFractionDigits: 2 }) + ' €'].filter(Boolean).join(' · ');
 // Fotos de justificantes de cobro (datáfono, talón): van a Drive con el mismo script de Google (acción «cobro»).
 const SCRIPT_URL = 'https://script.google.com/macros/s/AKfycbwVvZly3YpUWv5W-vFE8PZT1y0Pf2zZhLpNcDmPLLlMcg0gnNpzDDE_ln-dB0tuGQA/exec';
 async function subirCobro(blob, tipo, factura, cliente, n) {
@@ -173,8 +174,8 @@ function abrirEntregaCli(n) {
     async guardar(reg, correccion) {
       const f = firma(), prev = entregas[n0], paso = { accion: correccion ? 'corregida' : 'confirmada', nombre: f.nombre, uid: f.uid, ts: f.ts, hora: horaHM() };
       const nuevo = correccion && prev
-        ? { ...prev, firma: reg.firma, obs: reg.obs, fmt: reg.fmt, lineas: reg.lineas, chofer: reg.chofer, pago: reg.pago, imp: reg.imp, factura: reg.factura, importe: reg.importe, fotos: reg.fotos, historial: [...(prev.historial || []), paso] }
-        : { estado: 'entregada', n: n0, cliente: datos.cliente, pedidos: datos.pedidos, firma: reg.firma, obs: reg.obs, fmt: reg.fmt, hora: reg.hora, pago: reg.pago, imp: reg.imp, factura: reg.factura, importe: reg.importe, fotos: reg.fotos,
+        ? { ...prev, firma: reg.firma, obs: reg.obs, fmt: reg.fmt, lineas: reg.lineas, chofer: reg.chofer, pago: reg.pago, imp: reg.imp, factura: reg.factura, importe: reg.importe, fotos: reg.fotos, facturas: reg.facturas || [], historial: [...(prev.historial || []), paso] }
+        : { estado: 'entregada', n: n0, cliente: datos.cliente, pedidos: datos.pedidos, firma: reg.firma, obs: reg.obs, fmt: reg.fmt, hora: reg.hora, pago: reg.pago, imp: reg.imp, factura: reg.factura, importe: reg.importe, fotos: reg.fotos, facturas: reg.facturas || [],
           lineas: reg.lineas, chofer: reg.chofer, choferUid: chofCli(n0) || null, nombre: f.nombre, uid: f.uid, ts: f.ts,
           historial: prev && prev.estado === 'deshecha' ? (prev.historial || []) : [] };
       await setDoc(ref, nuevo);
@@ -190,7 +191,7 @@ function abrirEntregaCli(n) {
       toast('Entrega deshecha: el cliente vuelve a pendiente');
     },
   };
-  if (!entCargando) entCargando = import('./entrega.js?v=10');
+  if (!entCargando) entCargando = import('./entrega.js?v=11');
   entCargando.then(m => m.abrirEntrega(datos, opciones))
     .catch(e => { console.error('entrega.js', e); entCargando = null; toast('No se pudo abrir la confirmación de entrega'); });
 }
