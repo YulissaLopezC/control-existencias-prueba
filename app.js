@@ -583,9 +583,46 @@ function productosClienteHTML(c) {
   });
   return `<div class="cli-prods">${gs.join('') || '<p class="hint">Este cliente no tiene productos.</p>'}</div>`;
 }
+// Resumen compacto (11/12/2026): una línea por cliente bajo el selector de chóferes (verde = entregado, rojo = pendiente).
+// Usa los mismos clientes que se ven abajo; al tocar una línea baja a su panel (id por nº de cliente + pedidos) y lo resalta.
+const CLAVE_RES3 = 'clientes-resumen-plegado';
+let res3Plegado = (() => { try { return localStorage.getItem(CLAVE_RES3) === '1'; } catch (x) { return false; } })();
+let flash3 = null; // { id, hasta }: el panel resaltado sigue resaltado aunque la lista se vuelva a pintar
+const idPanel3 = c => 'cli-' + c.n + '-' + c.pedidos.join('-');
+function renderResumen3(vis, f, nomSel) {
+  const box = $('#resumen3');
+  if (!vis.length) { box.hidden = true; box.innerHTML = ''; return; }
+  const hechos = vis.filter(c => entregaHecha(c.n)).length, pend = vis.length - hechos;
+  const linea = c => {
+    const e = entregaHecha(c.n), ch = chofCli(c.n);
+    const punto = f === 'todos' ? `<span class="pt" style="--c:${esc(ch ? colorDe(ch) : 'var(--line)')}" title="${esc(ch ? nombreDe(ch) : 'Sin asignar')}"></span>` : '';
+    return `<li><button type="button" class="${e ? 'si' : 'no'}" data-ir3="${esc(idPanel3(c))}"><span class="ic">${e ? '✓' : '●'}</span>${punto}<span class="nm">${esc(c.nombre)}</span><span class="n">${esc(c.n)}</span><span class="st">${e ? 'Entregado' + (e.hora ? ' ' + esc(e.hora) : '') : 'Pendiente'} ›</span></button></li>`;
+  };
+  box.hidden = false;
+  box.innerHTML = `<div class="res3-h"><span class="lbl">Resumen · ${esc(f === 'todos' ? 'Todos' : nomSel)}</span><button type="button" class="res3-pleg" data-res3-pleg aria-expanded="${!res3Plegado}">${res3Plegado ? 'Mostrar' : 'Ocultar'}</button></div>
+    <div class="res3-cnt"><div><span>Asignados</span><b>${vis.length}</b></div><div class="ok"><span>Entregados</span><b>${hechos}</b></div><div class="no"><span>Pendientes</span><b>${pend}</b></div></div>`
+    + (res3Plegado ? '' : `<div class="res3-barra" aria-hidden="true"><i style="width:${(hechos / vis.length * 100).toFixed(1)}%"></i></div>
+    <ul class="res3-lin">${vis.map(linea).join('')}</ul><p class="hint">Toca un cliente para ir a su panel.</p>`);
+}
+function irA3(el) {
+  const h = (document.querySelector('header')?.offsetHeight || 0) + 8; // la cabecera es fija arriba
+  window.scrollTo({ top: el.getBoundingClientRect().top + window.scrollY - h, behavior: 'smooth' });
+}
+$('#resumen3').addEventListener('click', e => {
+  if (e.target.closest('[data-res3-pleg]')) {
+    res3Plegado = !res3Plegado; try { localStorage.setItem(CLAVE_RES3, res3Plegado ? '1' : '0'); } catch (x) { /* */ }
+    renderClientes(); return;
+  }
+  const b = e.target.closest('[data-ir3]'); if (!b) return;
+  const id = b.dataset.ir3, el = document.getElementById(id); if (!el) return;
+  flash3 = { id, hasta: Date.now() + 2000 };
+  el.classList.remove('flash3'); void el.offsetWidth; el.classList.add('flash3');
+  irA3(el);
+  setTimeout(() => { if (flash3 && flash3.id === id && Date.now() >= flash3.hasta - 50) flash3 = null; document.getElementById(id)?.classList.remove('flash3'); }, 2000);
+});
 function renderClientes() {
   const root = $('#lista3'), cont = $('#cuenta-chof'), banda = $('#filtrando3');
-  if (!dia) { root.innerHTML = emptyHTML(); cont.hidden = true; banda.hidden = true; return; }
+  if (!dia) { root.innerHTML = emptyHTML(); cont.hidden = true; banda.hidden = true; $('#resumen3').hidden = true; return; }
   const cls = clientesDia();
   const lineasDe = c => dia.productos.reduce((s, pr) => s + pr.a.filter(a => c.pedidos.includes(a.p)).length, 0);
   const almsDe = c => [...new Set(dia.productos.filter(pr => pr.a.some(a => c.pedidos.includes(a.p))).map(pr => pr.g))];
@@ -616,6 +653,7 @@ function renderClientes() {
   const nomSel = f === 'sin' ? 'Sin asignar' : f === 'todos' ? '' : nomF(f);
   banda.hidden = f === 'todos';
   banda.innerHTML = f === 'todos' ? '' : `<div class="filtrando" style="--c:${f === 'sin' ? 'var(--muted)' : esc(colorDe(f))}"><span>Mostrando: <b>${esc(nomSel)}</b>${prio3 ? ' · ⚡ Prioridad' : ''} · ${vis.length} cliente${vis.length === 1 ? '' : 's'}</span><button type="button" data-f3="todos">✕ Ver todos</button></div>`;
+  renderResumen3(vis, f, nomSel);
   if (!vis.length) {
     const msg = q || prio3 ? 'No hay clientes que coincidan.'
       : f === 'sin' ? '✓ Todos los clientes tienen chófer.'
@@ -643,7 +681,8 @@ function renderClientes() {
         <button type="button" class="btn ghost sm" data-prio-cerrar="1">Cancelar</button>
       </div>` : '';
     const abierto = cliAbierto === c.n;
-    return `<article class="clie${ch ? ' asignado' : ''}${prio ? ' prio' : ''}${abierto ? ' abierto' : ''}" data-cli="${esc(c.n)}" style="--c:${esc(ch ? colorDe(ch) : 'var(--line)')}">
+    const flash = flash3 && flash3.id === idPanel3(c) && Date.now() < flash3.hasta;
+    return `<article class="clie${ch ? ' asignado' : ''}${prio ? ' prio' : ''}${abierto ? ' abierto' : ''}${flash ? ' flash3' : ''}" id="${esc(idPanel3(c))}" data-cli="${esc(c.n)}" style="--c:${esc(ch ? colorDe(ch) : 'var(--line)')}">
       <div class="row1"><span class="code">Cliente ${esc(c.n)} · Pedido${c.pedidos.length > 1 ? 's' : ''} ${c.pedidos.map(esc).join(', ')}</span><button type="button" class="prio-b${est3 ? ' on' : ''}" data-prio="${esc(c.n)}" aria-pressed="${!!est3}" title="Prioridad">⚡</button></div>
       <p class="desc">${esc(c.nombre)}</p>
       <div class="meta">${chipPrio}${cliExtra(c)}<span class="chip-st">${lineasDe(c)} productos</span>${alms.map(g => `<span class="chip-st" title="Almacén ${esc(g)}">${esc(g)}${chofAlm(g) ? ' · ' + esc(nombreDe(chofAlm(g)).split(' ')[0]) : ''}</span>`).join('')}</div>${menu}
@@ -654,6 +693,7 @@ function renderClientes() {
            <button type="button" class="btn ghost sm ent-b" data-entrega="${esc(c.n)}">Ver entrega firmada</button>`
         : `<button type="button" class="btn ghost sm ent-b" data-entrega="${esc(c.n)}">🧾 Confirmar entrega</button>`) : ''}
       <div class="clie-f">${chipChof(ch)}<span class="acc">${acc}</span></div>
+      <button type="button" class="volver3" data-volver3>↑ Volver al resumen</button>
     </article>`;
   }).join('');
 }
@@ -681,6 +721,7 @@ async function asignarCliente(n, para, { soloSiLibre = false } = {}) {
   } catch (e) { if (e.code === 'ocupado') toast('Ya lo tiene ' + nombreDe(e.quien)); else errGuardar(e); return false; }
 }
 $('#lista3').addEventListener('click', async e => {
+  if (e.target.closest('[data-volver3]')) { const r = $('#resumen3'); if (!r.hidden) irA3(r); else window.scrollTo({ top: 0, behavior: 'smooth' }); return; }
   const t = e.target.closest('[data-tomar]');
   if (t) { t.disabled = true; if (await asignarCliente(t.dataset.tomar, yo.uid, { soloSiLibre: true })) toast('✓ Cliente asignado a ti'); t.disabled = false; return; }
   const ps = e.target.closest('[data-prio-set]');

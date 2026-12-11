@@ -796,3 +796,29 @@ body.veh-hoja-abierta{overflow:hidden}
 /* Entrega confirmada por un chófer que no es el del cliente (control de oficina) */
 .clie .ent-sello-c.otro{background:var(--warn-bg);color:var(--warn)}
 .clie .ent-sello-c small{font-weight:600}
+
+/* 2 Clientes · resumen compacto bajo el selector de chóferes (11/12/2026) */
+.res3-h{display:flex;align-items:center;justify-content:space-between;gap:8px;margin-bottom:8px}
+.res3-h .lbl{margin:0}
+.res3-pleg{border:1px solid var(--line);background:var(--surface-2);border-radius:8px;padding:5px 10px;font-weight:600;font-size:.85rem;min-height:36px}
+.res3-cnt{display:grid;grid-template-columns:repeat(3,minmax(0,1fr));gap:6px}
+.res3-cnt div{background:var(--surface-2);border-radius:8px;padding:6px 8px}
+.res3-cnt span{display:block;font-size:.72rem;color:var(--muted);text-transform:uppercase;letter-spacing:.04em}
+.res3-cnt b{font-size:1.3rem;font-variant-numeric:tabular-nums}
+.res3-cnt .ok span,.res3-cnt .ok b{color:var(--ok)}
+.res3-cnt .no span,.res3-cnt .no b{color:var(--bad)}
+.res3-barra{display:flex;height:7px;border-radius:99px;overflow:hidden;background:var(--bad);margin:8px 0}
+.res3-barra i{background:var(--ok)}
+.res3-lin{list-style:none;margin:0;padding:0;display:grid;gap:4px}
+.res3-lin button{width:100%;display:flex;align-items:center;gap:8px;text-align:left;border:0;border-left:4px solid;border-radius:7px;padding:7px 9px;min-height:42px;font-size:.92rem}
+.res3-lin .si{background:var(--ok-bg);border-color:var(--ok);color:var(--ok)}
+.res3-lin .no{background:var(--bad-bg);border-color:var(--bad);color:var(--bad)}
+.res3-lin .ic{font-weight:800;width:14px;text-align:center;flex:none}
+.res3-lin .pt{width:9px;height:9px;border-radius:50%;background:var(--c);flex:none}
+.res3-lin .nm{flex:1;min-width:0;font-weight:700;color:var(--fg);overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
+.res3-lin .n{font-family:var(--f-mono);font-size:.75rem;color:var(--muted);flex:none}
+.res3-lin .st{font-size:.78rem;font-weight:700;white-space:nowrap;flex:none}
+.clie{transition:outline-color .3s,box-shadow .3s;outline:3px solid transparent;outline-offset:2px}
+.clie.flash3{outline-color:#f2a900;box-shadow:0 0 0 6px color-mix(in srgb,#f2a900 25%,transparent)}
+.volver3{justify-self:start;border:0;background:none;color:var(--accent);font-weight:700;font-size:.88rem;padding:6px 0;min-height:36px}
+@media (prefers-reduced-motion:reduce){.clie{transition:none}}
