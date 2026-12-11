@@ -85,6 +85,18 @@ function conCaja(fn) {
     .catch(e => { console.error('cierre.js', e); cajaCargando = null; toast('No se pudo abrir el cierre de caja'); });
   cajaCargando.then(m => m && fn(m));
 }
+// Pedidos a ADZ (Oficina → «Pedidos a ADZ (en pruebas)», adz.js): solo oficina con marca «dev».
+// adz.js solo se descarga cuando un usuario así abre Oficina.
+let adz = null, adzCargando = null;
+function renderAdz() {
+  const sec = $('#sec-adz'); if (!sec) return;
+  sec.hidden = !(esOficina() && esDev());
+  if (sec.hidden) return;
+  if (adz) { adz.renderAdz($('#adz')); return; }
+  if (!adzCargando) adzCargando = import('./adz.js?v=1').then(m => { m.initAdz({ getFecha: () => fecha, getDia: () => dia, toast: t => toast(t) }); adz = m; return m; })
+    .catch(e => { console.error('adz.js', e); adzCargando = null; });
+  adzCargando.then(m => m && m.renderAdz($('#adz')));
+}
 function renderCajaV(desdeFuera) { conCaja(m => { if (desdeFuera && m.escribiendo($('#caja'))) return; m.renderCaja($('#caja')); }); }
 let veh = null, vehCargando = null;
 function conVehiculos(fn) {
@@ -1304,7 +1316,7 @@ $('#tiempos').addEventListener('click', e => {
   renderTiempos();
 });
 function renderOficina() {
-  renderTiempos(); renderExtras();
+  renderTiempos(); renderExtras(); renderAdz();
   // Almacenes del día
   const box = $('#almacenes'), nA = $('#n-alm');
   if (!dia) { nA.textContent = ''; nA.classList.remove('aviso'); }

@@ -252,6 +252,11 @@
         <div class="card" id="verif" hidden></div>
       </div>
     </div>
+    <!-- Pedidos a ADZ (adz.js): solo oficina con marca «dev», mientras se prueba -->
+    <div class="card plegable" data-sec="adz" id="sec-adz" hidden>
+      <button type="button" class="pleg-h" aria-expanded="false"><span class="lbl">Pedidos a ADZ (en pruebas)</span><span class="pleg-n"></span><span class="car">▾</span></button>
+      <div class="pleg-b" style="display:grid;gap:12px"><div id="adz" style="display:grid;gap:12px"></div></div>
+    </div>
     <div class="card plegable" data-sec="vehiculos">
       <button type="button" class="pleg-h" aria-expanded="false"><span class="lbl">Vehículos (maqueta)</span><span class="pleg-n" id="n-veh"></span><span class="car">▾</span></button>
       <div class="pleg-b" style="display:grid;gap:12px"><div id="veh-admin"></div></div>
@@ -270,6 +275,6 @@
 </div>
 <div class="toast" id="toast" hidden></div>
 
-<script type="module" src="app.js?v=98"></script>
+<script type="module" src="app.js?v=99"></script>
 </body>
 </html>

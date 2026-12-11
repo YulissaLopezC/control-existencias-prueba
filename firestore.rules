@@ -191,6 +191,13 @@ service cloud.firestore {
       allow write: if false;
     }
 
+    // Pedidos a ADZ (10/12/2026): estado de cada pedido a proveedor (simulado, creado, error…).
+    // Lo lee oficina; lo escribe solo el script «Conexión ADZ» (cuenta de servicio, no pasa por estas reglas).
+    match /adz_envios/{id} {
+      allow read: if esOficina();
+      allow write: if false;
+    }
+
     // Versión de prueba (control-existencias-prueba): datos aparte, no tocan nada de lo real.
     match /prueba_dias/{doc=**} { allow read, write: if true; }
     match /prueba_config/{doc=**} { allow read, write: if true; }

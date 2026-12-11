@@ -1,14 +1,18 @@
 /**
- * Conexión ADZ · Fase 1 (solo lectura) — Control de existencias (Distribuciones Antonio Viña)
+ * Conexión ADZ — Control de existencias (Distribuciones Antonio Viña)
  *
- * Prueba la conexión con la API de iGes2 (Sincronización de Datos) y saca, SIN CREAR NI CAMBIAR NADA
- * en ADZ, los datos que hacen falta para preparar el «Pedido Compra» (PC):
+ * Fase 1 (solo lectura): prueba la conexión con la API de iGes2 (Sincronización de Datos) y saca
+ * los datos que hacen falta para preparar el «Pedido Compra» (PC):
  *   - qué IDTipoDocumento y qué serie usan los documentos de compra que ya existen,
  *   - proveedores, productos, almacenes y series.
  * El resultado queda en una hoja de cálculo nueva en tu Drive: «Conexión ADZ · Fase 1 · <fecha>».
  *
- * Es un script aparte: no tiene nada que ver con lector-albaranes.gs, gestor-pines.gs ni la app.
- * Este script SOLO hace peticiones GET (leer). No hay ningún POST, PUT ni DELETE.
+ * Fase 3–4 (10/12/2026): «Pedidos a ADZ» desde la app (Oficina). Ver la sección PEDIDOS A ADZ más abajo.
+ * Mientras la propiedad ADZ_MODO no diga otra cosa, está en SIMULACIÓN: arma el pedido y lo guarda en
+ * la app, pero NO lo manda a ADZ. El único POST a ADZ está en enviarAdz_ y solo se usa con
+ * ADZ_MODO = pruebas o real. Nunca hay PUT ni DELETE.
+ *
+ * Es un script aparte: no tiene nada que ver con lector-albaranes.gs ni gestor-pines.gs.
  *
  * Instalación (una sola vez):
  *   1. script.google.com → Proyecto nuevo → llamarlo «Conexión ADZ».
@@ -20,7 +24,7 @@
  *      En el registro debe salir «Conexión OK con ADZ».
  *   5. Elegir la función explorar → Ejecutar. Tarda 1–3 minutos.
  *      Al terminar, el registro muestra el enlace de la hoja de cálculo con los resultados.
- * No hace falta implementarlo como aplicación web.
+ * Para la Fase 1 no hace falta implementarlo como aplicación web (para «Pedidos a ADZ» sí: ver más abajo).
  */
 
 const MAX_PAGINAS = 60;   // 60 × 100 = hasta 6.000 filas por tabla
@@ -173,3 +177,280 @@ function hoja_(libro, nombre, filas) {
   h.getRange(1, 1, 1, ancho).setFontWeight('bold');
   h.setFrozenRows(1);
 }
+
+/* =====================================================================================================
+ * PEDIDOS A ADZ (Fase 3–4, 10/12/2026) — Oficina → Pedidos a ADZ en la app (adz.js)
+ *
+ * Qué hace:
+ *   - actualizarProductos(): copia de ADZ, para cada código de producto, su proveedor habitual (y la lista
+ *     de proveedores) en un archivo de Drive «Conexión ADZ · datos.json». Se ejecuta a mano la primera vez
+ *     y luego una vez al día con un activador. La app nunca habla con ADZ.
+ *   - doPost (lo llama la app con la sesión de quien pulsa; solo oficina):
+ *       preparar → proveedor habitual de los códigos del día y lista de proveedores.
+ *       vista    → el JSON exacto del pedido, sin guardar ni enviar nada.
+ *       crear    → SOLO cuando oficina confirma en la app. Arma el pedido, lo apunta en Firestore
+ *                  (adz_envios) y, según ADZ_MODO:
+ *                    simulacion (por defecto): NO lo manda a ADZ; queda como «simulado».
+ *                    pruebas / real: lo manda a ADZ (POST /iges2api/api/Compras) y guarda el nº que devuelve.
+ *                  Si ese pedido ya se creó, no se manda otra vez (mismo ID = sin duplicados).
+ *
+ * Instalación (además de la Fase 1):
+ *   1. Pegar este archivo entero en el proyecto «Conexión ADZ» (sustituye lo que había) y guardar.
+ *   2. Configuración del proyecto → Propiedades de script → Añadir:
+ *        FIREBASE_SERVICE_ACCOUNT = el mismo JSON que en «Gestor de PIN» (nunca en el repo ni por chat).
+ *        (ADZ_MODO no hace falta: si no está, es simulacion.)
+ *   3. Ejecutar actualizarProductos → aceptar los permisos nuevos (Drive y conexión externa). Tarda 2–4 min.
+ *      En el registro debe salir «Listo: N productos, M proveedores».
+ *   4. Activadores (reloj, a la izquierda) → Añadir activador → función actualizarProductos,
+ *      «Según tiempo», «Temporizador diario», de 5 a 6 de la mañana.
+ *   5. Ejecutar probarPedidos → debe salir «Pedidos a ADZ OK · modo simulacion · N productos en la copia».
+ *   6. Implementar → Nueva implementación → tipo «Aplicación web»: Ejecutar como «Yo», acceso «Cualquier usuario».
+ *      Copiar la URL de la aplicación web y pasarla para ponerla en la app (adz.js).
+ *      («Cualquier usuario» hace falta para que la app llegue al script; la seguridad la da la comprobación
+ *       de sesión y rol oficina que hace el propio script. El token de ADZ nunca sale del script.)
+ *   Si se cambia el código: Implementar → Gestionar implementaciones → lápiz → «Nueva versión». La URL no cambia.
+ *
+ * Para pasar a enviar de verdad (NO todavía): propiedad ADZ_MODO = pruebas. Avisar antes al equipo de ADZ.
+ * ===================================================================================================== */
+
+// Valores del pedido mientras Don Antonio no confirme (cambiar aquí, en un solo sitio).
+const PEDIDO = {
+  IDTipoDocumento: 'PC',  // Pedido Compra
+  TipoMovimiento: 1,
+  CodigoSerie: 'A',       // por confirmar: A (como los actuales), C o X
+  IDSerie: '1A',
+  IDAlmacen: null,        // por confirmar: vacío (como muchos actuales) o 1 · FREIREMAR
+  conPrecio: false,       // por confirmar: sin precio (lo pone ADZ)
+};
+const ZONA_ADZ = 'Atlantic/Canary';
+const FB_API_KEY = 'AIzaSyDHL0jepTCOBG3MgkEgb7H4A1OIsr-nLR0'; // la misma de firebase-config.js (no es secreta)
+const FS_ADZ = 'https://firestore.googleapis.com/v1/projects/control-existencias/databases/(default)/documents';
+const ARCHIVO_DATOS = 'Conexión ADZ · datos.json';
+
+function modo_() {
+  const m = String(PropertiesService.getScriptProperties().getProperty('ADZ_MODO') || 'simulacion').trim().toLowerCase();
+  return ['pruebas', 'real'].indexOf(m) >= 0 ? m : 'simulacion';
+}
+
+/** Copia diaria: código de producto → proveedor habitual, y proveedores. */
+function actualizarProductos() {
+  const inicio = Date.now();
+  const prod = {};
+  let n = 0, completo = false;
+  for (let page = 1; page <= 500; page++) {
+    if (Date.now() - inicio > 5 * 60 * 1000) break;
+    const r = leer_('/iges2api/api/Productos', { fields: 'ID,CodigoProducto,Titulo,IDProveedorHabitual,NoComprar', page: page, limit: POR_PAGINA });
+    (r.data || []).forEach(x => {
+      if (x.CodigoProducto === undefined || x.CodigoProducto === null) return;
+      prod[String(x.CodigoProducto).trim().toUpperCase()] = [x.IDProveedorHabitual === undefined ? null : x.IDProveedorHabitual, x.ID === undefined ? null : x.ID, x.NoComprar ? 1 : 0, x.Titulo || ''];
+      n++;
+    });
+    if (!r.pagination || !r.pagination.has_more) { completo = true; break; }
+  }
+  const prov = {};
+  leerTabla_('Proveedores', {}, 10).forEach(p => {
+    const nombre = p.NombreComercial || p.Nombre || p.RazonSocial || p.Titulo || '';
+    [p.ID, p.CodigoProveedor].forEach(k => { if (k !== undefined && k !== null && k !== '') prov[String(k)] = String(nombre || ('Proveedor ' + k)); });
+  });
+  const datos = { ts: Date.now(), completo: completo, productos: prod, proveedores: prov };
+  const txt = JSON.stringify(datos);
+  const p = PropertiesService.getScriptProperties();
+  let archivo = null;
+  try { const id = p.getProperty('ADZ_DATOS_ID'); if (id) archivo = DriveApp.getFileById(id); } catch (e) { archivo = null; }
+  if (archivo) archivo.setContent(txt);
+  else { archivo = DriveApp.createFile(ARCHIVO_DATOS, txt, MimeType.PLAIN_TEXT); p.setProperty('ADZ_DATOS_ID', archivo.getId()); }
+  CacheService.getScriptCache().remove('adz_datos_ts');
+  console.log('Listo: ' + n + ' productos, ' + Object.keys(prov).length + ' proveedores' + (completo ? '' : ' (INCOMPLETO: se paró por tiempo)'));
+}
+
+/** Prueba de instalación de los pedidos (no crea nada). */
+function probarPedidos() {
+  tokenFb_();
+  const d = datos_();
+  console.log('Pedidos a ADZ OK · modo ' + modo_() + ' · ' + Object.keys(d.productos).length + ' productos en la copia del '
+    + Utilities.formatDate(new Date(d.ts), ZONA_ADZ, 'dd/MM/yyyy HH:mm'));
+}
+
+function datos_() {
+  const id = PropertiesService.getScriptProperties().getProperty('ADZ_DATOS_ID');
+  if (!id) throw new Error('Falta la copia de productos de ADZ: ejecuta actualizarProductos en el script.');
+  return JSON.parse(DriveApp.getFileById(id).getBlob().getDataAsString());
+}
+
+/** La app comprueba con esto que el script responde y en qué modo está. */
+function doGet() {
+  return json_({ ok: true, servicio: 'conexion-adz', modo: modo_() });
+}
+
+function doPost(e) {
+  try {
+    const p = JSON.parse((e && e.postData && e.postData.contents) || '{}');
+    const yoUid = sesion_(p.token);
+    if (!yoUid) return json_({ ok: false, error: 'Sesión no válida. Sal y vuelve a entrar en la app.' });
+    const yo = leerFs_('usuarios/' + yoUid);
+    if (!yo || yo.rol !== 'oficina') return json_({ ok: false, error: 'Solo oficina puede crear pedidos en ADZ.' });
+
+    if (p.accion === 'preparar') {
+      const d = datos_();
+      const res = {};
+      (p.codigos || []).slice(0, 2000).forEach(c => {
+        const k = String(c).trim().toUpperCase(), x = d.productos[k];
+        res[k] = x ? { prov: x[0], noComprar: !!x[2], titulo: x[3] } : null;
+      });
+      return json_({ ok: true, modo: modo_(), copia: d.ts, productos: res, proveedores: d.proveedores,
+        pedido: { serie: PEDIDO.CodigoSerie, almacen: PEDIDO.IDAlmacen, conPrecio: PEDIDO.conPrecio } });
+    }
+
+    if (p.accion === 'vista' || p.accion === 'crear') {
+      const fecha = String(p.fecha || '');
+      if (!/^\d{4}-\d{2}-\d{2}$/.test(fecha)) return json_({ ok: false, error: 'Fecha no válida.' });
+      const d = datos_();
+      const pedidos = (p.pedidos || []).slice(0, 60);
+      if (!pedidos.length) return json_({ ok: false, error: 'No hay pedidos.' });
+      const quien = { uid: yoUid, nombre: yo.nombre || yoUid };
+      const res = pedidos.map(x => p.accion === 'vista' ? { id: idPedido_(fecha, x.proveedor), json: armar_(fecha, x, d) } : crearUno_(fecha, x, d, quien));
+      return json_({ ok: true, modo: modo_(), resultados: res });
+    }
+
+    return json_({ ok: false, error: 'Acción no válida.' });
+  } catch (err) {
+    console.error(err);
+    return json_({ ok: false, error: 'No se pudo hacer: ' + (err && err.message ? err.message : err) });
+  }
+}
+
+// Un pedido por proveedor y día: el ID es siempre el mismo, así un reintento no duplica.
+function idPedido_(fecha, prov) { return 'CE-' + fecha.replace(/-/g, '') + '-' + String(prov).replace(/[^A-Za-z0-9]/g, ''); }
+
+function armar_(fecha, x, d) {
+  const prov = x.proveedor;
+  if (prov === undefined || prov === null || prov === '' || !d.proveedores[String(prov)]) throw new Error('Proveedor no válido: ' + prov);
+  const lineas = (x.lineas || []).map(l => {
+    const c = String(l.c || '').trim().toUpperCase(), q = Number(l.q);
+    if (!c || !(q > 0)) return null;
+    const info = d.productos[c];
+    const o = { ID: Utilities.getUuid(), CodigoProducto: c, Titulo: (info && info[3]) || String(l.d || c), Unidades: q };
+    if (info && info[1] !== null) o.IDProducto = info[1];
+    return o;
+  }).filter(Boolean);
+  if (!lineas.length) throw new Error('El pedido no tiene líneas.');
+  return {
+    ID: idPedido_(fecha, prov),
+    IDTipoDocumento: PEDIDO.IDTipoDocumento,
+    TipoMovimiento: PEDIDO.TipoMovimiento,
+    IDSerie: PEDIDO.IDSerie,
+    CodigoSerie: PEDIDO.CodigoSerie,
+    FechaHora: fecha + 'T' + Utilities.formatDate(new Date(), ZONA_ADZ, 'HH:mm:ss'),
+    IDClienteProveedor: isNaN(Number(prov)) ? prov : Number(prov),
+    CodigoClienteProveedor: isNaN(Number(prov)) ? prov : Number(prov),
+    IDAlmacen: PEDIDO.IDAlmacen,
+    Lineas: lineas,
+  };
+}
+
+function crearUno_(fecha, x, d, quien) {
+  const id = idPedido_(fecha, x.proveedor);
+  const lock = LockService.getScriptLock();
+  lock.waitLock(30000);
+  try {
+    const ya = leerFs_('adz_envios/' + id);
+    // Simulado se puede repetir (no llegó a ADZ). Creado o enviando, nunca: así no hay pedidos dobles.
+    if (ya && (ya.estado === 'creado' || ya.estado === 'enviando'))
+      return { id: id, estado: ya.estado, documento: ya.documento || '', yaEstaba: true };
+    const cuerpo = armar_(fecha, x, d);
+    const m = modo_();
+    const base = {
+      fecha: fecha, proveedor: String(x.proveedor), proveedorNombre: d.proveedores[String(x.proveedor)] || '',
+      lineas: cuerpo.Lineas.length, json: JSON.stringify(cuerpo), modo: m, por: quien.uid, porNombre: quien.nombre, ts: Date.now(),
+      intentos: ((ya && ya.intentos) || 0) + 1,
+    };
+    if (m === 'simulacion') {
+      escribirFs_('adz_envios/' + id, Object.assign(base, { estado: 'simulado', documento: '', error: '' }));
+      return { id: id, estado: 'simulado', json: cuerpo };
+    }
+    escribirFs_('adz_envios/' + id, Object.assign({}, base, { estado: 'enviando', documento: '', error: '' }));
+    try {
+      const r = enviarAdz_(cuerpo);
+      const doc = docDe_(r);
+      escribirFs_('adz_envios/' + id, Object.assign(base, { estado: 'creado', documento: doc, error: '', respuesta: JSON.stringify(r).slice(0, 1500) }));
+      return { id: id, estado: 'creado', documento: doc };
+    } catch (err) {
+      const msg = String(err && err.message ? err.message : err).slice(0, 500);
+      escribirFs_('adz_envios/' + id, Object.assign(base, { estado: 'error', documento: '', error: msg }));
+      return { id: id, estado: 'error', error: msg };
+    }
+  } finally { lock.releaseLock(); }
+}
+
+// EL ÚNICO ENVÍO A ADZ. Solo se llega aquí con ADZ_MODO = pruebas o real.
+function enviarAdz_(cuerpo) {
+  const p = PropertiesService.getScriptProperties();
+  const base = String(p.getProperty('ADZ_URL') || '').replace(/\/+$/, '');
+  const token = p.getProperty('ADZ_TOKEN');
+  if (!base || !token) throw new Error('Faltan las propiedades ADZ_URL y/o ADZ_TOKEN del script.');
+  const r = UrlFetchApp.fetch(base + '/iges2api/api/Compras', {
+    method: 'post', muteHttpExceptions: true, contentType: 'application/json', payload: JSON.stringify(cuerpo),
+    headers: { Authorization: 'Bearer ' + token, Accept: 'application/json' },
+  });
+  const txt = r.getContentText();
+  if (r.getResponseCode() >= 300) throw new Error('ADZ ' + r.getResponseCode() + ': ' + txt.slice(0, 400));
+  try { return JSON.parse(txt); } catch (e) { return { texto: txt }; }
+}
+// El nº de documento que devuelve ADZ (aún no sabemos en qué campo exacto: se prueban los habituales).
+function docDe_(r) {
+  const o = (r && r.data) ? (Array.isArray(r.data) ? r.data[0] : r.data) : r;
+  return String((o && (o.Documento || o.Numero || o.ID)) || '');
+}
+
+/* ---------- sesión de Firebase y Firestore (cuenta de servicio, como «Gestor de PIN») ---------- */
+function sesion_(token) {
+  if (!token) return null;
+  const r = UrlFetchApp.fetch('https://identitytoolkit.googleapis.com/v1/accounts:lookup?key=' + FB_API_KEY, {
+    method: 'post', contentType: 'application/json', muteHttpExceptions: true, payload: JSON.stringify({ idToken: String(token) }),
+  });
+  if (r.getResponseCode() !== 200) return null;
+  const u = (JSON.parse(r.getContentText()).users || [])[0];
+  return u && !u.disabled ? u.localId : null;
+}
+function leerFs_(ruta) {
+  const r = UrlFetchApp.fetch(FS_ADZ + '/' + ruta, { muteHttpExceptions: true, headers: { Authorization: 'Bearer ' + tokenFb_() } });
+  if (r.getResponseCode() === 404) return null;
+  if (r.getResponseCode() !== 200) throw new Error('Firestore ' + r.getResponseCode() + ': ' + r.getContentText().slice(0, 300));
+  const f = JSON.parse(r.getContentText()).fields || {}, o = {};
+  Object.keys(f).forEach(k => {
+    const v = f[k];
+    o[k] = 'stringValue' in v ? v.stringValue : 'integerValue' in v ? Number(v.integerValue) : 'doubleValue' in v ? v.doubleValue : 'booleanValue' in v ? v.booleanValue : null;
+  });
+  return o;
+}
+function escribirFs_(ruta, obj) {
+  const f = {};
+  Object.keys(obj).forEach(k => {
+    const v = obj[k];
+    f[k] = typeof v === 'number' ? (Number.isInteger(v) ? { integerValue: String(v) } : { doubleValue: v }) : typeof v === 'boolean' ? { booleanValue: v } : { stringValue: String(v === null || v === undefined ? '' : v) };
+  });
+  const r = UrlFetchApp.fetch(FS_ADZ + '/' + ruta, {
+    method: 'patch', muteHttpExceptions: true, contentType: 'application/json', payload: JSON.stringify({ fields: f }),
+    headers: { Authorization: 'Bearer ' + tokenFb_() },
+  });
+  if (r.getResponseCode() >= 300) throw new Error('Firestore ' + r.getResponseCode() + ': ' + r.getContentText().slice(0, 300));
+}
+function tokenFb_() {
+  const cache = CacheService.getScriptCache();
+  const g = cache.get('token_fb'); if (g) return g;
+  const txt = PropertiesService.getScriptProperties().getProperty('FIREBASE_SERVICE_ACCOUNT');
+  if (!txt) throw new Error('Falta la propiedad FIREBASE_SERVICE_ACCOUNT del script.');
+  const sa = JSON.parse(txt), ahora = Math.floor(Date.now() / 1000);
+  const b64 = o => Utilities.base64EncodeWebSafe(typeof o === 'string' ? o : JSON.stringify(o)).replace(/=+$/, '');
+  const cab = b64({ alg: 'RS256', typ: 'JWT' });
+  const dat = b64({ iss: sa.client_email, aud: 'https://oauth2.googleapis.com/token', iat: ahora, exp: ahora + 3600,
+    scope: 'https://www.googleapis.com/auth/cloud-platform https://www.googleapis.com/auth/datastore' });
+  const firma = Utilities.base64EncodeWebSafe(Utilities.computeRsaSha256Signature(cab + '.' + dat, sa.private_key)).replace(/=+$/, '');
+  const r = UrlFetchApp.fetch('https://oauth2.googleapis.com/token', { method: 'post', muteHttpExceptions: true,
+    payload: { grant_type: 'urn:ietf:params:oauth:grant-type:jwt-bearer', assertion: cab + '.' + dat + '.' + firma } });
+  if (r.getResponseCode() !== 200) throw new Error('No se pudo entrar con la cuenta de servicio: ' + r.getContentText().slice(0, 300));
+  const t = JSON.parse(r.getContentText()).access_token;
+  cache.put('token_fb', t, 3000);
+  return t;
+}
+function json_(o) { return ContentService.createTextOutput(JSON.stringify(o)).setMimeType(ContentService.MimeType.JSON); }
