@@ -270,6 +270,24 @@ function actualizarProductos() {
   console.log('Listo: ' + n + ' productos, ' + Object.keys(prov).length + ' proveedores' + (completo ? '' : ' (INCOMPLETO: se paró por tiempo)'));
 }
 
+/**
+ * Solo lectura: busca en ADZ un pedido de compra por su nº de documento y deja en el registro cómo quedó
+ * (proveedor, serie, almacén, fecha, importe y líneas). Cambia DOC por el que quieras ver y ejecuta verPedido.
+ */
+function verPedido() {
+  const DOC = 'X1';
+  const r = leer_('/iges2api/api/Compras', { filters: 'Documento:eq:' + DOC, limit: 5 });
+  const docs = (r.data || []).filter(d => d.IDTipoDocumento === 'PC' || !d.IDTipoDocumento);
+  if (!docs.length) { console.log('No se encontró ningún pedido de compra ' + DOC + ' en ADZ.'); return; }
+  docs.forEach(d => {
+    console.log('Pedido ' + d.Documento + ' · tipo ' + d.IDTipoDocumento + ' · serie ' + d.CodigoSerie + ' (' + d.IDSerie + ')'
+      + ' · proveedor ' + d.CodigoClienteProveedor + ' ' + (d.NombreComercial || '') + ' · almacén ' + d.IDAlmacen
+      + ' · fecha ' + d.FechaHora + ' · importe ' + d.ImporteTotal + ' · ID ' + d.ID);
+    (d.Lineas || []).forEach(l => console.log('   · ' + l.CodigoProducto + ' · ' + l.Titulo + ' · ' + l.Unidades + ' uds'
+      + (l.Precio !== undefined ? ' · precio ' + l.Precio : '') + (l.Importe !== undefined ? ' · importe ' + l.Importe : '')));
+  });
+}
+
 /** Prueba de instalación de los pedidos (no crea nada). */
 function probarPedidos() {
   tokenFb_();
@@ -353,7 +371,8 @@ function armar_(fecha, x, d) {
     TipoMovimiento: PEDIDO.TipoMovimiento,
     IDSerie: v.IDSerie,
     CodigoSerie: v.CodigoSerie,
-    FechaHora: fecha + 'T' + Utilities.formatDate(new Date(), ZONA_ADZ, 'HH:mm:ss'),
+    // Fecha y hora reales del momento de crear (hora de Canarias). ADZ guarda la suya igualmente (prueba X1, 10/12).
+    FechaHora: Utilities.formatDate(new Date(), ZONA_ADZ, "yyyy-MM-dd'T'HH:mm:ss"),
     IDClienteProveedor: isNaN(Number(prov)) ? prov : Number(prov),
     CodigoClienteProveedor: isNaN(Number(prov)) ? prov : Number(prov),
     IDAlmacen: v.IDAlmacen,
