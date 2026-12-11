@@ -23,9 +23,12 @@
 // forma de pago (sin «Firma»); cliente y fecha de la factura, opcionales; foto si es datáfono o talón. Suman a su caja.
 // El chófer los añade o quita mientras no haya enviado el cierre (o al «Corregir y volver a enviar»); oficina, hasta validar.
 // PDF del cierre de cada chófer y del resumen del día (pdfInforme de entrega.js): Descargar, Ver o Compartir.
+// Varias facturas por entrega (11/12/2026): cada factura de la entrega es su propia línea, con su forma de pago, y oficina
+// marca «Recibida» factura por factura. val.docs usa como clave el nº de cliente si la entrega tiene una sola factura
+// (igual que antes, así los cierres ya validados se siguen leyendo bien) y «nºcliente~posición» si tiene varias.
 // El histórico: elegir otro día arriba.
 import { db, doc, collection, setDoc, onSnapshot } from './fb.js?v=29';
-import { pdfInforme, comprimir } from './entrega.js?v=10';
+import { pdfInforme, comprimir } from './entrega.js?v=11';
 
 let C = null;                 // contexto que pasa app.js
 let cierres = {}, subFecha = null, subUid = null, unsub = null;
@@ -69,6 +72,12 @@ function partes(e) {
   }
   return o;
 }
+// Facturas de una entrega: las de «facturas» (desde el 11/12/2026) o, en las anteriores, una sola con los campos de siempre.
+function facturasDe(e) {
+  const fs = Array.isArray(e.facturas) && e.facturas.length ? e.facturas : [{ factura: e.factura, importe: e.importe, pago: e.pago, imp: e.imp, fotos: e.fotos }];
+  return fs.map((f, i) => ({ factura: f.factura || '', importe: Number.isFinite(f.importe) ? f.importe : null, p: partes(f), pago: f.pago || [], fotos: f.fotos || {},
+    k: fs.length > 1 ? `${e.n}~${i}` : String(e.n), varias: fs.length > 1 }));
+}
 // Todo lo de un chófer en el día.
 function calc(uid) {
   const ents = C.entregas(), chs = C.choferes(), esCh = u => chs.some(c => c.uid === u) && !C.esUrgente(u);
@@ -76,10 +85,10 @@ function calc(uid) {
   Object.values(ents).forEach(e => {
     if (!e || e.estado === 'deshecha') return;
     const de = esCh(e.uid) ? e.uid : esCh(e.choferUid) ? e.choferUid : null;
-    if (de === uid) fs.push({ ent: true, n: String(e.n), cli: e.cliente, factura: e.factura || '', importe: Number.isFinite(e.importe) ? e.importe : null, p: partes(e), pago: e.pago || [], fotos: e.fotos || {}, hora: e.hora, quien: e.nombre, lleva: e.choferUid && e.choferUid !== uid ? C.nombreDe(e.choferUid) : '' });
+    if (de === uid) facturasDe(e).forEach(f => fs.push({ ent: true, n: String(e.n), cli: e.cliente, ...f, hora: e.hora, quien: e.nombre, lleva: e.choferUid && e.choferUid !== uid ? C.nombreDe(e.choferUid) : '' }));
   });
   const hechas = new Set(Object.values(ents).filter(e => e && e.estado !== 'deshecha').map(e => String(e.n)));
-  C.clientes().forEach(c => { if (C.chofCli(c.n) === uid && !hechas.has(String(c.n))) fs.push({ ent: false, n: String(c.n), cli: c.nombre }); });
+  C.clientes().forEach(c => { if (C.chofCli(c.n) === uid && !hechas.has(String(c.n))) fs.push({ ent: false, n: String(c.n), k: String(c.n), cli: c.nombre }); });
   fs.sort((a, b) => (a.ent === b.ent ? 0 : a.ent ? -1 : 1) || String(a.hora || '').localeCompare(String(b.hora || '')));
   const t = { efectivo: 0, datafono: 0, talon: 0, transferencia: 0, firma: 0 };
   let sinImporte = 0;
@@ -128,11 +137,11 @@ function resumen() {
 }
 function ficha(uid, comoChofer) {
   const r = calc(uid), nom = C.nombreDe(uid), v = r.val;
-  const linea = x => `<div class="cj-fac${x.ent ? '' : ' no'}"><div class="cj-fac-t"><span class="code">${esc(x.factura || (x.ent ? 'sin nº' : ''))}</span><span class="cj-cli">${esc(x.cli)}<small>Cliente ${esc(x.n)}${x.ent ? ` · ${esc(x.hora || '')}${x.lleva ? ` · lo lleva ${esc(x.lleva)}` : ''}` : ' · no entregado'}</small></span><span class="num">${x.ent ? (x.importe != null ? `<b>${eur(x.importe)}</b>` : '<span class="cj-neg">sin importe</span>') : ''}</span></div>
-    <div class="cj-fp">${x.ent ? docChip(uid, x, comoChofer, v) + x.pago.map(k => `<span class="cj-p cj-p-${k}">${esc(nomP(k))}${x.pago.length > 1 && x.p ? ' ' + eur(x.p[k]) : ''}${k === 'datafono' || k === 'talon' ? (x.fotos[k] ? ` · <button type="button" class="cj-foto" data-cj-foto="${esc(x.fotos[k].id)}" data-cj-ftit="${esc(nomP(k) + ' · ' + x.cli)}">📎</button>` : ' · ⚠ sin foto') : ''}</span>`).join('') : '<span class="cj-est bad">Sin entregar · incidencia</span>'}</div></div>`;
+  const linea = x => `<div class="cj-fac${x.ent ? '' : ' no'}"><div class="cj-fac-t"><span class="code">${esc(x.factura || (x.ent ? 'sin nº' : ''))}</span><span class="cj-cli">${esc(x.cli)}<small>Cliente ${esc(x.n)}${x.varias ? ' · varias facturas' : ''}${x.ent ? ` · ${esc(x.hora || '')}${x.lleva ? ` · lo lleva ${esc(x.lleva)}` : ''}` : ' · no entregado'}</small></span><span class="num">${x.ent ? (x.importe != null ? `<b>${eur(x.importe)}</b>` : '<span class="cj-neg">sin importe</span>') : ''}</span></div>
+    <div class="cj-fp">${x.ent ? docChip(uid, x, comoChofer, v) + x.pago.map(k => `<span class="cj-p cj-p-${k}">${esc(nomP(k))}${x.pago.length > 1 && x.p ? ' ' + eur(x.p[k]) : ''}${k === 'datafono' || k === 'talon' ? (x.fotos[k] ? ` · <button type="button" class="cj-foto" data-cj-foto="${esc(x.fotos[k].id)}" data-cj-ftit="${esc(nomP(k) + ' · ' + (x.factura ? x.factura + ' · ' : '') + x.cli)}">📎</button>` : ' · ⚠ sin foto') : ''}</span>`).join('') : '<span class="cj-est bad">Sin entregar · incidencia</span>'}</div></div>`;
   const tots = FP.map(([k, l]) => `<div><small>${l}</small><b>${eur(r.t[k])}</b></div>`).join('');
   return `${comoChofer ? '' : '<button type="button" class="cj-volver" data-cj-volver>← Resumen del día</button>'}
-  <div class="card cj" style="--c:${esc(C.colorDe(uid))}"><div class="cj-cab"><i></i><div><b>${comoChofer ? 'Mi cierre' : esc(nom)}</b><small>${esc(fF(C.fecha()))} · ${r.ent} entregada${r.ent === 1 ? '' : 's'} · ${r.pend} sin entregar</small></div><span class="cj-est ${r.estado[1]}">${r.estado[0]}</span></div>
+  <div class="card cj" style="--c:${esc(C.colorDe(uid))}"><div class="cj-cab"><i></i><div><b>${comoChofer ? 'Mi cierre' : esc(nom)}</b><small>${esc(fF(C.fecha()))} · ${r.ent} factura${r.ent === 1 ? '' : 's'} entregada${r.ent === 1 ? '' : 's'} · ${r.pend} cliente${r.pend === 1 ? '' : 's'} sin entregar</small></div><span class="cj-est ${r.estado[1]}">${r.estado[0]}</span></div>
     <div class="cj-esp"><small>Efectivo que ${comoChofer ? 'debes' : 'debe'} entregar</small><b>${eur(r.t.efectivo)}</b>${r.cobEf ? `<span class="cj-inc">incluye ${eur(r.cobEf)} de cobros de otros días</span>` : ''}</div>
     <div class="cj-tots">${tots}</div>
     ${r.sinImporte ? `<p class="cj-aviso">⚠ ${r.sinImporte} entrega${r.sinImporte === 1 ? '' : 's'} sin importe (confirmadas antes de pedirlo): no suman.</p>` : ''}
@@ -165,10 +174,10 @@ function cobrosHTML(uid, r, comoChofer) {
 }
 const nomP = k => ({ efectivo: 'Efectivo', datafono: 'Datáfono', talon: 'Talón', transferencia: 'Transferencia', firma: 'Firma' })[k] || k;
 function docChip(uid, x, comoChofer, v) {
-  if (v) { const ok = v.docs && v.docs[x.n]; return `<span class="cj-p ${ok ? 'cj-p-ok' : 'cj-p-pend'}">📄 ${ok ? 'En oficina' : 'Con el chófer (P)'}</span>`; }
+  if (v) { const ok = v.docs && v.docs[x.k]; return `<span class="cj-p ${ok ? 'cj-p-ok' : 'cj-p-pend'}">📄 ${ok ? 'En oficina' : 'Con el chófer (P)'}</span>`; }
   if (comoChofer) return '';
-  const on = !!(docsSel[uid] && docsSel[uid][x.n]);
-  return `<button type="button" class="cj-doc" data-cj-doc="${esc(x.n)}" aria-pressed="${on}">📄 ${on ? 'Recibida' : '¿Recibida?'}</button>`;
+  const on = !!(docsSel[uid] && docsSel[uid][x.k]);
+  return `<button type="button" class="cj-doc" data-cj-doc="${esc(x.k)}" aria-pressed="${on}">📄 ${on ? 'Recibida' : '¿Recibida?'}</button>`;
 }
 const bilHTML = () => `<div class="cj-bil">${BIL.map(k => `<label>${k} €<input class="field" data-cj-bil="${k}" inputmode="numeric" placeholder="0" value="${esc(bil[k] || '')}"></label>`).join('')}<label class="cj-mon">Monedas (€)<input class="field" data-cj-bil="mon" inputmode="decimal" placeholder="0,00" value="${esc(bil.mon || '')}"></label></div>
   <div class="cj-cont"><small>Total contado</small><b id="cj-total">${eur(contado(bil))}</b></div>`;
@@ -182,7 +191,7 @@ function pieChofer(uid, r) {
     <label class="cj-l">Nota para oficina (opcional)<input class="field" id="cj-nota" maxlength="200" placeholder="Ej.: faltan 5 € de cambio" value="${esc(bil._nota || '')}"></label>
     <button type="button" class="btn" data-cj-enviar ${guardando ? 'disabled' : ''}>${guardando ? 'Enviando…' : 'Enviar a oficina'}</button></div>`;
 }
-const pendDocs = (r, v) => r.fs.filter(x => x.ent && !(v.docs && v.docs[x.n]));
+const pendDocs = (r, v) => r.fs.filter(x => x.ent && !(v.docs && v.docs[x.k]));
 function pieOficina(uid, r) {
   const e = r.env, v = r.val;
   if (v) return `<div class="cj-sello ${r.estado[1]}"><b>${r.estado[0]}</b> · recibido ${eur(v.recibido)} · diferencia ${difH(v.dif)}<br>Validado por ${esc(v.nombre)} a las ${esc(v.hora)}${v.just ? ' · justificantes recibidos' : r.t.datafono || r.t.talon ? ' · faltan justificantes' : ''}
@@ -250,7 +259,7 @@ async function validar(uid) {
   const b = usaCh ? { ...e.bil } : {}; if (!usaCh) [...BIL, 'mon'].forEach(k => { if (String(bil[k] || '').trim()) b[k] = String(bil[k]).trim(); });
   const recibido = Math.round((usaCh ? e.total : contado(bil)) * 100) / 100, dif = Math.round((recibido - r.t.efectivo) * 100) / 100;
   const docs = { ...(docsSel[uid] || {}) }, just = !!docsSel['_just_' + uid], inc = String(docsSel['_inc_' + uid] || '').trim();
-  const faltaDoc = r.fs.some(x => x.ent && !docs[x.n]), faltaJust = (r.t.datafono || r.t.talon) && !just;
+  const faltaDoc = r.fs.some(x => x.ent && !docs[x.k]), faltaJust = (r.t.datafono || r.t.talon) && !just;
   const cuadrado = Math.abs(dif) < 0.005 && !inc && !r.pend && !faltaDoc && !faltaJust && !r.sinImporte;
   const f = C.firma();
   const ok = await escribir(uid, { val: { recibido, coincide: usaCh, bil: b, just, inc, docs, estado: cuadrado ? 'cuadrado' : 'incidencia', esperado: Math.round(r.t.efectivo * 100) / 100, dif,
@@ -271,7 +280,7 @@ async function pdf(cual) {
       const bloque = uid => {
         const r = calc(uid), fs = r.fs.filter(x => x.ent), pend = r.fs.filter(x => !x.ent);
         L.hueco(2);
-        L.fila([{ x: 0, w: 90, partes: [T(C.nombreDe(uid), { pt: 11, b: true })] }, { x: 90, w: 92, al: 'right', partes: [T(`${fs.length} entregada${fs.length === 1 ? '' : 's'}${r.cobros.length ? ` · ${r.cobros.length} cobro${r.cobros.length === 1 ? '' : 's'} de otro día` : ''}${pend.length ? ` · ${pend.length} sin entregar` : ''} · ${r.estado[0]}`, { pt: 8, color: '#555' })] }]);
+        L.fila([{ x: 0, w: 90, partes: [T(C.nombreDe(uid), { pt: 11, b: true })] }, { x: 90, w: 92, al: 'right', partes: [T(`${fs.length} factura${fs.length === 1 ? '' : 's'} entregada${fs.length === 1 ? '' : 's'}${r.cobros.length ? ` · ${r.cobros.length} cobro${r.cobros.length === 1 ? '' : 's'} de otro día` : ''}${pend.length ? ` · ${pend.length} sin entregar` : ''} · ${r.estado[0]}`, { pt: 8, color: '#555' })] }]);
         L.raya(0.6, false, '#999', 0.3);
         L.fila(cols(T('Factura', { b: true, pt: 8 }), T('Cliente', { b: true, pt: 8 }), T('Importe', { b: true, pt: 8 }), T('Forma de pago', { b: true, pt: 8 }), T('Efectivo', { b: true, pt: 8 }))); L.raya(0.6, false, '#999', 0.3);
         fs.forEach(x => {
@@ -365,7 +374,7 @@ export function eventosCaja(el) {
     if (d.cjReenviar !== undefined) { const env = (cierres[yo.uid] || {}).enviado || {}; bil = { ...(env.bil || {}), _nota: env.nota || '', _editando: true }; C.refrescar(); return; }
     if (d.cjCoincide !== undefined) { coincide = d.cjCoincide === '1'; C.refrescar(); return; }
     if (d.cjDoc) { const s = docsSel[abierto] = docsSel[abierto] || {}; s[d.cjDoc] = !s[d.cjDoc]; C.refrescar(); return; }
-    if (d.cjTodas !== undefined) { const s = docsSel[abierto] = {}; calc(abierto).fs.filter(x => x.ent).forEach(x => { s[x.n] = true; }); C.refrescar(); return; }
+    if (d.cjTodas !== undefined) { const s = docsSel[abierto] = {}; calc(abierto).fs.filter(x => x.ent).forEach(x => { s[x.k] = true; }); C.refrescar(); return; }
     if (d.cjValidar !== undefined) { validar(abierto); return; }
     if (d.cjReabrir !== undefined) {
       if (!confirm(`¿Reabrir el cierre de ${C.nombreDe(abierto)}? Queda registrado que lo reabriste.`)) return;
