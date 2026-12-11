@@ -134,11 +134,12 @@ function pintar() {
       <dt>Precio</dt><dd>${prep.pedido.conPrecio ? 'Sí' : 'Sin precio (lo pone ADZ)'} <span class="adz-pc">por confirmar</span></dd></dl>`;
     h += `<div class="adz-row"><button type="button" class="btn wa" data-adz="todos" ${listos && !ocupado ? '' : 'disabled'}>Crear los revisados (${listos})</button><button type="button" class="btn ghost" data-adz="preparar" ${ocupado ? 'disabled' : ''}>Actualizar</button></div>`;
     if (sin.length) {
-      const opts = Object.entries(prep.proveedores).filter(([k]) => /^\d+$/.test(k)).sort((a, b) => a[1].localeCompare(b[1]))
-        .map(([k, v]) => `<option value="${esc(k)}">${esc(v)} (${esc(k)})</option>`).join('');
-      h += `<div class="adz-aviso"><b>⚠ ${sin.length} sin proveedor habitual en ADZ</b><span class="small">Elige a quién se piden; pasan a ese pedido.</span>`
+      // Buscador predictivo (11/12/2026, pedido de Don Antonio): se escribe parte del nombre o el nº del proveedor
+      // y salen los que coinciden, como en Extras de última hora. Sustituye al desplegable de ~300 proveedores.
+      h += `<div class="adz-aviso"><b>⚠ ${sin.length} sin proveedor habitual en ADZ</b><span class="small">Escribe el nombre o el nº del proveedor y elígelo de la lista; el producto pasa a ese pedido.</span>`
         + sin.map(l => `<div class="adz-sin"><span><b>${esc(l.d)}</b> · <span class="code">${esc(l.c)}</span> · ${esc(l.gs)} · ${esc(fmtQ(l.q))} ${esc(l.um)}</span>
-          <select class="field" data-adz-prov="${esc(l.c)}" aria-label="Proveedor para ${esc(l.d)}"><option value="">Elegir proveedor…</option>${opts}</select></div>`).join('') + '</div>';
+          <div class="bus"><input class="field" type="search" data-adz-pq="${esc(l.c)}" placeholder="Buscar proveedor…" autocomplete="off" autocapitalize="off" spellcheck="false" role="combobox" aria-expanded="false" aria-label="Proveedor para ${esc(l.d)}">
+          <div class="sug" role="listbox" data-adz-sug="${esc(l.c)}" hidden></div></div></div>`).join('') + '</div>';
     }
     h += gs.map(g => tarjeta(g)).join('');
     h += `<p class="small" style="margin:0">Copia de productos de ADZ del ${new Date(prep.copia).toLocaleString('es-ES', { timeZone: 'Atlantic/Canary', day: '2-digit', month: '2-digit', hour: '2-digit', minute: '2-digit' })}. Las correcciones se guardan solo en este móvil hasta crear el pedido.</p>`;
@@ -186,6 +187,41 @@ function pintarDlg() {
   d.querySelector('[data-adz-d="si"]').focus();
 }
 
+/* ---------- buscador de proveedor ---------- */
+const sinT = t => String(t || '').normalize('NFD').replace(/[\u0300-\u036f]/g, '').toLowerCase();
+const PROV_MAX = 8;
+// Proveedores que coinciden con lo escrito: todas las palabras (sin tildes, en cualquier orden) en el nombre o el nº.
+// Primero el nº exacto, luego los que empiezan por lo escrito, luego por orden alfabético.
+function buscarProv(q) {
+  const ps = sinT(q).split(/\s+/).filter(Boolean); if (!ps.length || !prep) return { ps, res: [] };
+  const res = Object.entries(prep.proveedores).filter(([k]) => /^\d+$/.test(k)).map(([k, v]) => {
+    const n = sinT(v), todo = n + ' ' + k;
+    if (!ps.every(p => todo.includes(p))) return null;
+    let pts = 0; if (k === ps.join('')) pts += 100; if (n.startsWith(ps[0])) pts += 20; if (n.split(/[\s\-·.,\/]+/).some(w => w.startsWith(ps[0]))) pts += 8;
+    return { k, v: String(v), pts };
+  }).filter(Boolean).sort((a, b) => b.pts - a.pts || a.v.localeCompare(b.v));
+  return { ps, res };
+}
+const resaltar = (txt, ps) => {
+  const t = String(txt), n = sinT(t), on = new Array(t.length).fill(false);
+  if (n.length === t.length) ps.forEach(p => { let i = n.indexOf(p); while (p && i > -1) { for (let k = i; k < i + p.length; k++) on[k] = true; i = n.indexOf(p, i + 1); } });
+  let o = '', d = false;
+  [...t].forEach((ch, i) => { if (on[i] !== d) { o += on[i] ? '<mark>' : '</mark>'; d = on[i]; } o += esc(ch); });
+  return o + (d ? '</mark>' : '');
+};
+function sugerirProv(inp) {
+  const c = inp.dataset.adzPq, box = caja && caja.querySelector(`[data-adz-sug="${CSS.escape(c)}"]`); if (!box) return;
+  const q = inp.value.trim();
+  if (!q) { box.hidden = true; box.innerHTML = ''; inp.setAttribute('aria-expanded', 'false'); return; }
+  const { ps, res } = buscarProv(q);
+  box.innerHTML = res.length
+    ? res.slice(0, PROV_MAX).map((r, i) => `<button type="button" role="option" data-adz-pe="${esc(c)}" data-prov="${esc(r.k)}" aria-selected="${i === 0}"><span class="t">${resaltar(r.v, ps)}</span><span class="s">Nº ${resaltar(r.k, ps)}</span></button>`).join('')
+      + (res.length > PROV_MAX ? `<span class="mas">Hay ${res.length - PROV_MAX} más: sigue escribiendo para afinar</span>` : '')
+    : '<span class="mas">Ningún proveedor coincide</span>';
+  box.hidden = false; inp.setAttribute('aria-expanded', 'true');
+}
+function elegirProv(c, prov) { cambiar(c, { prov }); api.toast('Pasa al pedido de ' + nomProv(prov)); if (document.activeElement) document.activeElement.blur(); pintar(); }
+
 /* ---------- eventos y montaje ---------- */
 // Cualquier cambio deja viejo el JSON que se estaba viendo: se cierra para volver a pedirlo.
 function cambiar(c, f) { cambios[c] = { ...(cambios[c] || {}), ...f }; verJson = {}; }
@@ -197,9 +233,12 @@ function montar() {
     if (!(caja && caja.contains(document.activeElement) && /^(INPUT|SELECT)$/.test(document.activeElement.tagName))) pintar();
   }, e => console.warn('adz_envios', e)); // sin las reglas publicadas solo falla esto
   document.addEventListener('click', e => {
-    const b = e.target.closest('[data-adz],[data-adz-ab],[data-adz-m],[data-adz-p],[data-adz-x],[data-adz-json],[data-adz-rev],[data-adz-crear],[data-adz-d]');
+    const b = e.target.closest('[data-adz],[data-adz-ab],[data-adz-m],[data-adz-p],[data-adz-x],[data-adz-json],[data-adz-rev],[data-adz-crear],[data-adz-d],[data-adz-pe]');
+    // al tocar fuera de un buscador de proveedor, se cierra su lista
+    if (caja) caja.querySelectorAll('[data-adz-sug]').forEach(x => { if (!x.hidden && !x.parentElement.contains(e.target)) x.hidden = true; });
     if (!b) { if (e.target.id === 'adz-dlg') { dlg = null; pintarDlg(); } return; }
     const d = b.dataset, ls = () => lineasDia();
+    if (d.adzPe) return elegirProv(d.adzPe, d.prov);
     if (d.adz === 'preparar') return preparar();
     if (d.adz === 'todos') { dlg = grupos().gs.filter(g => estadoDe(g) === 'revisado' && activas(g).length).map(g => g.prov); return pintarDlg(); }
     if (d.adzAb) { abierto = abierto === d.adzAb ? null : d.adzAb; return pintar(); }
@@ -210,9 +249,19 @@ function montar() {
     if (d.adzCrear) { dlg = [d.adzCrear]; return pintarDlg(); }
     if (d.adzD) { if (d.adzD === 'si') { const l = grupos().gs.filter(g => (dlg || []).includes(g.prov)); return crear(l); } dlg = null; return pintarDlg(); }
   });
+  document.addEventListener('input', e => { if (e.target.dataset && e.target.dataset.adzPq !== undefined) sugerirProv(e.target); });
+  document.addEventListener('focusin', e => { if (e.target.dataset && e.target.dataset.adzPq !== undefined && e.target.value.trim()) sugerirProv(e.target); });
+  // Teclado (en el ordenador): flechas para moverse por la lista, Intro elige el marcado, Escape la cierra.
+  document.addEventListener('keydown', e => {
+    const t = e.target; if (!t.dataset || t.dataset.adzPq === undefined) return;
+    const box = caja && caja.querySelector(`[data-adz-sug="${CSS.escape(t.dataset.adzPq)}"]`); if (!box || box.hidden) return;
+    const bs = [...box.querySelectorAll('[data-adz-pe]')]; let i = bs.findIndex(x => x.getAttribute('aria-selected') === 'true');
+    if (e.key === 'ArrowDown' || e.key === 'ArrowUp') { e.preventDefault(); if (!bs.length) return; i = (i + (e.key === 'ArrowDown' ? 1 : bs.length - 1)) % bs.length; bs.forEach((x, j) => x.setAttribute('aria-selected', String(j === i))); bs[i].scrollIntoView({ block: 'nearest' }); }
+    else if (e.key === 'Enter') { e.preventDefault(); if (bs[i]) elegirProv(bs[i].dataset.adzPe, bs[i].dataset.prov); }
+    else if (e.key === 'Escape') { box.hidden = true; t.setAttribute('aria-expanded', 'false'); }
+  });
   document.addEventListener('change', e => {
     const t = e.target;
-    if (t.dataset.adzProv !== undefined) { if (t.value) { cambiar(t.dataset.adzProv, { prov: t.value }); api.toast('Pasa al pedido de ' + nomProv(t.value)); t.blur(); pintar(); } return; }
     if (t.dataset.adzQ !== undefined) {
       const v = Number(String(t.value).replace(',', '.'));
       if (isNaN(v) || v < 0) { api.toast('Cantidad no válida'); } else cambiar(t.dataset.adzQ, { q: v });

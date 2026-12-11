@@ -93,7 +93,7 @@ function renderAdz() {
   sec.hidden = !(esOficina() && esDev());
   if (sec.hidden) return;
   if (adz) { adz.renderAdz($('#adz')); return; }
-  if (!adzCargando) adzCargando = import('./adz.js?v=2').then(m => { m.initAdz({ getFecha: () => fecha, getDia: () => dia, toast: t => toast(t) }); adz = m; return m; })
+  if (!adzCargando) adzCargando = import('./adz.js?v=3').then(m => { m.initAdz({ getFecha: () => fecha, getDia: () => dia, toast: t => toast(t) }); adz = m; return m; })
     .catch(e => { console.error('adz.js', e); adzCargando = null; });
   adzCargando.then(m => m && m.renderAdz($('#adz')));
 }
@@ -199,7 +199,7 @@ let alm = null, almCargando = null;
 function conAlmacen(fn) {
   if (!verAlmacen()) return;
   if (alm) { fn(alm); return; }
-  if (!almCargando) almCargando = import('./almacen.js?v=7').then(m => { m.initAlmacen({ firma, toast: t => toast(t), hoy, esOficina: () => esOficina(),
+  if (!almCargando) almCargando = import('./almacen.js?v=8').then(m => { m.initAlmacen({ firma, toast: t => toast(t), hoy, esOficina: () => esOficina(),
     fechas: () => dias.map(d => d.id), productosDe: f => f === fecha && dia ? dia.productos : ((dias.find(d => d.id === f) || {}).productos || []) }); alm = m; return m; })
     .catch(e => { console.error('almacen.js', e); almCargando = null; toast('No se pudo abrir Almacén'); });
   almCargando.then(m => m && fn(m));
