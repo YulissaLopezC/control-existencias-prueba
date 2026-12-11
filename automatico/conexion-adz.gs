@@ -210,7 +210,9 @@ function hoja_(libro, nombre, filas) {
  *       de sesión y rol oficina que hace el propio script. El token de ADZ nunca sale del script.)
  *   Si se cambia el código: Implementar → Gestionar implementaciones → lápiz → «Nueva versión». La URL no cambia.
  *
- * Para pasar a enviar de verdad (NO todavía): propiedad ADZ_MODO = pruebas. Avisar antes al equipo de ADZ.
+ * Prueba de creación en ADZ: propiedad ADZ_MODO = pruebas (avisar antes al equipo de ADZ). Usa serie X y almacén 10
+ * «prueba», un solo pedido de hasta 3 líneas. Al terminar, BORRAR la propiedad ADZ_MODO (vuelve a simulación).
+ * Para crear de verdad (más adelante): ADZ_MODO = real, con los valores de PEDIDO ya confirmados y un token nuevo.
  * ===================================================================================================== */
 
 // Valores del pedido mientras Don Antonio no confirme (cambiar aquí, en un solo sitio).
@@ -222,6 +224,11 @@ const PEDIDO = {
   IDAlmacen: null,        // por confirmar: vacío (como muchos actuales) o 1 · FREIREMAR
   conPrecio: false,       // por confirmar: sin precio (lo pone ADZ)
 };
+// Modo «pruebas» (prueba de creación en ADZ): serie X «EXTERNA» (sin documentos) y almacén 10 «prueba»,
+// para no gastar números de la serie A y que se reconozca enseguida. Un solo pedido y como mucho 3 líneas.
+const PEDIDO_PRUEBAS = { CodigoSerie: 'X', IDSerie: '1X', IDAlmacen: 10, maxPedidos: 1, maxLineas: 3 };
+// Valores que se usan según el modo: en «real» (y en simulación), los de PEDIDO; en «pruebas», los de PEDIDO_PRUEBAS.
+function valores_() { return modo_() === 'pruebas' ? Object.assign({}, PEDIDO, PEDIDO_PRUEBAS) : PEDIDO; }
 const ZONA_ADZ = 'Atlantic/Canary';
 const FB_API_KEY = 'AIzaSyDHL0jepTCOBG3MgkEgb7H4A1OIsr-nLR0'; // la misma de firebase-config.js (no es secreta)
 const FS_ADZ = 'https://firestore.googleapis.com/v1/projects/control-existencias/databases/(default)/documents';
@@ -298,7 +305,7 @@ function doPost(e) {
         res[k] = x ? { prov: x[0], noComprar: !!x[2], titulo: x[3] } : null;
       });
       return json_({ ok: true, modo: modo_(), copia: d.ts, productos: res, proveedores: d.proveedores,
-        pedido: { serie: PEDIDO.CodigoSerie, almacen: PEDIDO.IDAlmacen, conPrecio: PEDIDO.conPrecio } });
+        pedido: { serie: valores_().CodigoSerie, almacen: valores_().IDAlmacen, conPrecio: PEDIDO.conPrecio } });
     }
 
     if (p.accion === 'vista' || p.accion === 'crear') {
@@ -308,6 +315,11 @@ function doPost(e) {
       const pedidos = (p.pedidos || []).slice(0, 60);
       if (!pedidos.length) return json_({ ok: false, error: 'No hay pedidos.' });
       const quien = { uid: yoUid, nombre: yo.nombre || yoUid };
+      if (p.accion === 'crear' && modo_() === 'pruebas') {
+        if (pedidos.length > PEDIDO_PRUEBAS.maxPedidos) return json_({ ok: false, error: 'Modo pruebas: crea un solo pedido cada vez.' });
+        const n = (pedidos[0].lineas || []).filter(l => Number(l.q) > 0).length;
+        if (n > PEDIDO_PRUEBAS.maxLineas) return json_({ ok: false, error: 'Modo pruebas: como mucho ' + PEDIDO_PRUEBAS.maxLineas + ' líneas (quita las demás).' });
+      }
       const res = pedidos.map(x => p.accion === 'vista' ? { id: idPedido_(fecha, x.proveedor), json: armar_(fecha, x, d) } : crearUno_(fecha, x, d, quien));
       return json_({ ok: true, modo: modo_(), resultados: res });
     }
@@ -334,16 +346,17 @@ function armar_(fecha, x, d) {
     return o;
   }).filter(Boolean);
   if (!lineas.length) throw new Error('El pedido no tiene líneas.');
+  const v = valores_();
   return {
     ID: idPedido_(fecha, prov),
     IDTipoDocumento: PEDIDO.IDTipoDocumento,
     TipoMovimiento: PEDIDO.TipoMovimiento,
-    IDSerie: PEDIDO.IDSerie,
-    CodigoSerie: PEDIDO.CodigoSerie,
+    IDSerie: v.IDSerie,
+    CodigoSerie: v.CodigoSerie,
     FechaHora: fecha + 'T' + Utilities.formatDate(new Date(), ZONA_ADZ, 'HH:mm:ss'),
     IDClienteProveedor: isNaN(Number(prov)) ? prov : Number(prov),
     CodigoClienteProveedor: isNaN(Number(prov)) ? prov : Number(prov),
-    IDAlmacen: PEDIDO.IDAlmacen,
+    IDAlmacen: v.IDAlmacen,
     Lineas: lineas,
   };
 }
