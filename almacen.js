@@ -60,6 +60,15 @@ export function initAlmacen(c) {
   document.addEventListener('click', clic);
   document.addEventListener('input', escribir);
   document.addEventListener('change', cambiar);
+  // Buscador de proveedor del Registro: flechas, Intro elige el marcado, Escape cierra.
+  document.addEventListener('keydown', e => {
+    if (e.target.id !== 'alm-reg-provq') return;
+    const box = el && el.querySelector('#alm-reg-sug'); if (!box || box.hidden) return;
+    const bs = [...box.querySelectorAll('[data-alm-regprov]')]; let i = bs.findIndex(x => x.getAttribute('aria-selected') === 'true');
+    if (e.key === 'ArrowDown' || e.key === 'ArrowUp') { e.preventDefault(); if (!bs.length) return; i = (i + (e.key === 'ArrowDown' ? 1 : bs.length - 1)) % bs.length; bs.forEach((x, j) => x.setAttribute('aria-selected', String(j === i))); }
+    else if (e.key === 'Enter') { e.preventDefault(); if (bs[i]) elegirRegProv(bs[i].dataset.almRegprov); }
+    else if (e.key === 'Escape') box.hidden = true;
+  });
 }
 function suscribir() {
   suscribirSal();
@@ -401,17 +410,40 @@ function recortarFirma(cv) {
 const fechaEnt = p => (p.validado && p.validado.ts) ? new Date(p.validado.ts).toLocaleDateString('en-CA', { timeZone: ZONA }) : (p.fecha || '');
 const entradasReg = () => Object.values(peds).filter(terminado).sort((a, b) => String(a.validado && a.validado.ts || '').localeCompare(String(b.validado && b.validado.ts || '')));
 const filtradasReg = () => entradasReg().filter(p => (!regMes || fechaEnt(p).slice(0, 7) === regMes) && (!regProv || p.prov === regProv));
+// Filtro de proveedor del Registro: buscador predictivo (11/12/2026, regla de Don Antonio: desplegable solo con 2-3
+// opciones). Busca por palabras, sin tildes, entre los proveedores que tienen entradas; lo elegido queda con «Quitar».
+const sinT = t => String(t || '').normalize('NFD').replace(/[\u0300-\u036f]/g, '').toLowerCase();
+const resaltarB = (txt, ps) => {
+  const t = String(txt), n = sinT(t), on = new Array(t.length).fill(false);
+  if (n.length === t.length) ps.forEach(q => { let i = n.indexOf(q); while (q && i > -1) { for (let k = i; k < i + q.length; k++) on[k] = true; i = n.indexOf(q, i + 1); } });
+  let o = '', d = false;
+  [...t].forEach((ch, i) => { if (on[i] !== d) { o += on[i] ? '<mark>' : '</mark>'; d = on[i]; } o += esc(ch); });
+  return o + (d ? '</mark>' : '');
+};
+function sugerirRegProv(inp) {
+  const box = el && el.querySelector('#alm-reg-sug'); if (!box) return;
+  const ps = sinT(inp.value).split(/\s+/).filter(Boolean);
+  if (!ps.length) { box.hidden = true; box.innerHTML = ''; inp.setAttribute('aria-expanded', 'false'); return; }
+  const todos = [...new Set(entradasReg().map(p => p.prov))];
+  const res = todos.filter(v => ps.every(q => sinT(v).includes(q))).sort((a, b) => (sinT(b).startsWith(ps[0]) - sinT(a).startsWith(ps[0])) || a.localeCompare(b, 'es'));
+  const n = entradasReg().reduce((m, p) => { m[p.prov] = (m[p.prov] || 0) + 1; return m; }, {});
+  box.innerHTML = res.length ? res.slice(0, 8).map((v, i) => `<button type="button" role="option" data-alm-regprov="${esc(v)}" aria-selected="${i === 0}"><span class="t">${resaltarB(v, ps)}</span><span class="s">${n[v]} entrada${n[v] === 1 ? '' : 's'}</span></button>`).join('')
+    + (res.length > 8 ? `<span class="mas">Hay ${res.length - 8} más: sigue escribiendo para afinar</span>` : '')
+    : '<span class="mas">Ningún proveedor con entradas coincide</span>';
+  box.hidden = false; inp.setAttribute('aria-expanded', 'true');
+}
+function elegirRegProv(v) { regProv = v; pintar(); }
 const fCorta = f => { const [y, m, d] = String(f).split('-'); return d ? `${d}.${m}.${y.slice(2)}` : f; };
 const MESES = ['enero', 'febrero', 'marzo', 'abril', 'mayo', 'junio', 'julio', 'agosto', 'septiembre', 'octubre', 'noviembre', 'diciembre'];
 const nombreMes = ym => { const [y, m] = ym.split('-'); return `${MESES[Number(m) - 1]} ${y}`; };
 function pReg() {
   const todas = entradasReg(), lista = filtradasReg();
   const meses = [...new Set(todas.map(p => fechaEnt(p).slice(0, 7)).filter(Boolean))].sort().reverse();
-  const provs = [...new Set(todas.map(p => p.prov))].sort((a, b) => a.localeCompare(b, 'es'));
   return `${atras('menu', 'Almacén')}<h2 class="veh-tit">Registro de entradas</h2>
     <p class="veh-sub">Una fila por cada entrada validada · como la hoja «Registro de entrada mercancía ${esc(NOMBRE_REGISTRO.toLowerCase().replace(/\b\w/g, c => c.toUpperCase()))}»</p>
     <div class="veh-dos"><select class="field" id="alm-reg-mes" aria-label="Mes"><option value="">Todos los meses</option>${meses.map(m => `<option value="${m}" ${m === regMes ? 'selected' : ''}>${esc(nombreMes(m))}</option>`).join('')}</select>
-      <select class="field" id="alm-reg-prov" aria-label="Proveedor"><option value="">Todos los proveedores</option>${provs.map(v => `<option ${v === regProv ? 'selected' : ''}>${esc(v)}</option>`).join('')}</select></div>
+      ${regProv ? `<div class="bus"><div class="elegido"><span>${esc(regProv)}<small>Proveedor</small></span><button type="button" data-alm-regprov-x>Quitar</button></div></div>`
+        : `<div class="bus"><input class="field" type="search" id="alm-reg-provq" placeholder="Todos los proveedores · buscar…" autocomplete="off" autocapitalize="off" spellcheck="false" role="combobox" aria-expanded="false" aria-label="Buscar proveedor"><div class="sug" id="alm-reg-sug" role="listbox" hidden></div></div>`}</div>
     <button type="button" class="btn veh-verde alm-ancho" data-alm-reg-imp ${lista.length ? '' : 'disabled'}>🖨️ Imprimir / Guardar PDF (${lista.length})</button>
     ${lista.length ? `<div class="card alm-reg-lista">${lista.slice().reverse().map(p => { const R = p.rec || {}; return `<button type="button" class="alm-ped" data-alm-ped="${esc(p.id)}"><span><b>${esc(fCorta(fechaEnt(p)))} · ${esc(p.prov)}</b><small>Albarán ${esc(R.alb || '—')} · ${R.temp != null && R.temp !== '' ? esc(fmtTemp(R.temp)) : 'sin temperatura'}</small></span>${R.etq === 'No correcto' ? '<span class="alm-est ab" style="background:var(--bad-bg);color:var(--bad)">Incidencia</span>' : R.etq ? '<span class="alm-est te">Correcto</span>' : '<span class="alm-est">Sin datos</span>'}<span class="car">›</span></button>`; }).join('')}</div>`
       : '<div class="empty"><p>No hay entradas validadas en este periodo.</p></div>'}`;
@@ -472,6 +504,9 @@ function verPdf(p) {
 /* ================= eventos ================= */
 function clic(e) {
   if (clicSal(e)) return;
+  const rp = e.target.closest('[data-alm-regprov],[data-alm-regprov-x]');
+  if (rp && el && el.contains(rp)) { elegirRegProv('almRegprovX' in rp.dataset ? '' : rp.dataset.almRegprov); return; }
+  const sg = el && el.querySelector('#alm-reg-sug'); if (sg && !sg.hidden && !sg.parentElement.contains(e.target)) sg.hidden = true;
   const t = e.target.closest('[data-alm-ir],[data-alm-prov],[data-alm-ped],[data-alm-modo],[data-alm-revisar],[data-alm-add-art],[data-alm-quitar-art],[data-alm-quitar-pdf],[data-alm-crear],[data-alm-est],[data-alm-validar],[data-alm-informe],[data-alm-verpdf],[data-alm-borrar],[data-alm-etq],[data-alm-firma-borrar],[data-alm-reg-imp],[data-alm-signo]');
   if (!t || !el || !el.contains(t)) return;
   const d = t.dataset, p = peds[sel];
@@ -525,7 +560,7 @@ function escribir(e) {
   else if (id === 'alm-mq') nv.mq = e.target.value;
   else if (id === 'alm-mu') nv.mu = e.target.value;
   else if (id === 'alm-reg-mes') { regMes = e.target.value; pintar(); }
-  else if (id === 'alm-reg-prov') { regProv = e.target.value; pintar(); }
+  else if (id === 'alm-reg-provq') sugerirRegProv(e.target);
   else if (d.almRecK !== undefined) {
     const p = pedRec(); if (!p || terminado(p)) return; recDe(p)[d.almRecK] = e.target.value; guardarRec(p);
     if (d.almRecK === 'temp') { const b = el && el.querySelector('[data-alm-signo]'); if (b) b.classList.toggle('neg', e.target.value.trim().startsWith('-')); }
