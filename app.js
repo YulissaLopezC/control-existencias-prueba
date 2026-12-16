@@ -97,14 +97,14 @@ function renderAdz() {
     .catch(e => { console.error('adz.js', e); adzCargando = null; });
   adzCargando.then(m => m && m.renderAdz($('#adz')));
 }
-// Pedidos de clientes a iGes2 (Oficina, ventas.js): solo oficina con marca «dev». Por ahora, solo simulación.
+// Pedidos de clientes a iGes2 (Oficina, ventas.js): solo oficina con marca «dev», mientras se prueba.
 let ventas = null, ventasCargando = null;
 function renderVentas() {
   const sec = $('#sec-ventas'); if (!sec) return;
   sec.hidden = !(esOficina() && esDev());
   if (sec.hidden) return;
   if (ventas) { ventas.renderVentas($('#ventas')); return; }
-  if (!ventasCargando) ventasCargando = import('./ventas.js?v=1').then(m => { m.initVentas({ getFecha: () => fecha, getDia: () => dia, toast: t => toast(t) }); ventas = m; return m; })
+  if (!ventasCargando) ventasCargando = import('./ventas.js?v=2').then(m => { m.initVentas({ getFecha: () => fecha, getDia: () => dia, toast: t => toast(t) }); ventas = m; return m; })
     .catch(e => { console.error('ventas.js', e); ventasCargando = null; });
   ventasCargando.then(m => m && m.renderVentas($('#ventas')));
 }
