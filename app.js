@@ -97,6 +97,17 @@ function renderAdz() {
     .catch(e => { console.error('adz.js', e); adzCargando = null; });
   adzCargando.then(m => m && m.renderAdz($('#adz')));
 }
+// Pedidos de clientes a iGes2 (Oficina, ventas.js): solo oficina con marca «dev». Por ahora, solo simulación.
+let ventas = null, ventasCargando = null;
+function renderVentas() {
+  const sec = $('#sec-ventas'); if (!sec) return;
+  sec.hidden = !(esOficina() && esDev());
+  if (sec.hidden) return;
+  if (ventas) { ventas.renderVentas($('#ventas')); return; }
+  if (!ventasCargando) ventasCargando = import('./ventas.js?v=1').then(m => { m.initVentas({ getFecha: () => fecha, getDia: () => dia, toast: t => toast(t) }); ventas = m; return m; })
+    .catch(e => { console.error('ventas.js', e); ventasCargando = null; });
+  ventasCargando.then(m => m && m.renderVentas($('#ventas')));
+}
 function renderCajaV(desdeFuera) { conCaja(m => { if (desdeFuera && m.escribiendo($('#caja'))) return; m.renderCaja($('#caja')); }); }
 let veh = null, vehCargando = null;
 function conVehiculos(fn) {
@@ -1369,7 +1380,7 @@ $('#tiempos').addEventListener('click', e => {
   renderTiempos();
 });
 function renderOficina() {
-  renderTiempos(); renderExtras(); renderAdz();
+  renderTiempos(); renderExtras(); renderAdz(); renderVentas();
   // Almacenes del día
   const box = $('#almacenes'), nA = $('#n-alm');
   if (!dia) { nA.textContent = ''; nA.classList.remove('aviso'); }
