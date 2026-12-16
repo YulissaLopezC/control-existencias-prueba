@@ -12,8 +12,8 @@
  * la app, pero NO lo manda a ADZ. El único POST a ADZ está en enviarAdz_ y solo se usa con
  * ADZ_MODO = pruebas o real. Nunca hay PUT ni DELETE.
  *
- * Pedidos de clientes (PV), 15/12/2026: explorarVentas (solo lectura) y ventas_ (solo simulación). Todavía no se
- * crean pedidos de venta en iGes2.
+ * Pedidos de clientes (PV), 15/12/2026: explorarVentas (solo lectura) y ventas_ (simulación, o pedidos de prueba
+ * con VENTAS_MODO = pruebas). enviarVenta_ es el único POST de ventas.
  *
  * Es un script aparte: no tiene nada que ver con lector-albaranes.gs ni gestor-pines.gs.
  *
@@ -569,18 +569,24 @@ function docDe_(r) {
 /* =====================================================================================================
  * PEDIDOS DE CLIENTES (PV) — Oficina → Pedidos de clientes a iGes2 en la app (ventas.js) · 15/12/2026
  *
- * SOLO SIMULACIÓN: arma el pedido de venta y lo apunta en Firestore (adz_envios, ID «CV-…»). En esta parte NO hay
- * ningún envío a iGes2, diga lo que diga ADZ_MODO (que es solo para los pedidos a proveedores).
+ * Interruptor propio: la propiedad VENTAS_MODO (ADZ_MODO es solo para los pedidos a proveedores y aquí no influye).
+ *   sin poner = simulación: arma el pedido y lo apunta en Firestore (adz_envios, ID «CV-…»); no manda nada.
+ *   pruebas   = lo crea en iGes2 con serie X y almacén 10, un pedido cada vez y de hasta 3 líneas.
+ * No hay modo real todavía. Al terminar las pruebas, BORRAR la propiedad VENTAS_MODO.
+ * Unidades: va la cantidad de la lista tal cual, también en CAJA y EK (decidido el 15/12; ADZ corregirá si hace falta).
  * Campos sacados de pedidos de venta reales (explorarVentas): TipoMovimiento 0 y serie con prefijo 0
- * (la A es «0A»; en compras es «1A»). Por comprobar: que exista la serie «0X» y cómo van las cajas y los kilos.
+ * (la A es «0A»; en compras es «1A»). Antes de crear se comprueba que exista la serie «0X».
  * ===================================================================================================== */
-const VENTA = { IDTipoDocumento: 'PV', TipoMovimiento: 0, CodigoSerie: 'X', IDSerie: '0X', IDAlmacen: 10 };
+const VENTA = { IDTipoDocumento: 'PV', TipoMovimiento: 0, CodigoSerie: 'X', IDSerie: '0X', IDAlmacen: 10, maxPedidos: 1, maxLineas: 3 };
+function modoVentas_() {
+  return String(PropertiesService.getScriptProperties().getProperty('VENTAS_MODO') || '').trim().toLowerCase() === 'pruebas' ? 'pruebas' : 'simulacion';
+}
 
 function ventas_(p, quien) {
   if (p.accion === 'ventasPreparar') {
     const d = datos_(), prod = {};
     (p.codigos || []).slice(0, 2000).forEach(c => { const k = String(c).trim().toUpperCase(); prod[k] = d.productos[k] ? 1 : null; });
-    return { ok: true, modo: 'simulacion', clientes: clientesVenta_(), productos: prod, pedido: { serie: VENTA.CodigoSerie, almacen: VENTA.IDAlmacen } };
+    return { ok: true, modo: modoVentas_(), clientes: clientesVenta_(), productos: prod, pedido: { serie: VENTA.CodigoSerie, almacen: VENTA.IDAlmacen, maxLineas: VENTA.maxLineas } };
   }
   if (p.accion === 'ventasCatalogo') {
     const pr = datos_().productos;
@@ -592,19 +598,20 @@ function ventas_(p, quien) {
     const pedidos = (p.pedidos || []).slice(0, 100);
     if (!pedidos.length) return { ok: false, error: 'No hay pedidos.' };
     const d = datos_(), cli = clientesVenta_();
-    if (p.accion === 'ventasVista') return { ok: true, modo: 'simulacion', resultados: pedidos.map(x => ({ id: idVenta_(fecha, x.clave), json: armarVenta_(fecha, x, d, cli) })) };
+    if (p.accion === 'ventasVista') return { ok: true, modo: modoVentas_(), resultados: pedidos.map(x => ({ id: idVenta_(fecha, x.clave), json: armarVenta_(fecha, x, d, cli) })) };
+    const m = modoVentas_();
+    // La app dice en qué modo estaba al confirmar: si cambió entre medias, no se hace nada.
+    if (p.modo && p.modo !== m) return { ok: false, error: 'El modo del script cambió. Pulsa «Actualizar» y vuelve a revisarlo.' };
+    if (m === 'pruebas') {
+      if (p.modo !== 'pruebas') return { ok: false, error: 'La app tiene una versión anterior: ciérrala y vuelve a abrirla.' };
+      if (pedidos.length > VENTA.maxPedidos) return { ok: false, error: 'Modo pruebas: crea un solo pedido cada vez.' };
+      if ((pedidos[0].lineas || []).filter(l => Number(l.q) > 0).length > VENTA.maxLineas) return { ok: false, error: 'Modo pruebas: como mucho ' + VENTA.maxLineas + ' productos (quita los demás).' };
+    }
     const res = pedidos.map(x => {
-      try {
-        const cuerpo = armarVenta_(fecha, x, d, cli);
-        escribirFs_('adz_envios/' + cuerpo.ID, {
-          tipo: 'PV', estado: 'simulado', modo: 'simulacion', fecha: fecha, origen: String(x.origen || ''), cliente: String(cuerpo.CodigoClienteProveedor),
-          clienteNombre: cli[num_(x.cliente)][0], lineas: cuerpo.Lineas.length, json: JSON.stringify(cuerpo), documento: '', error: '',
-          por: quien.uid, porNombre: quien.nombre, ts: Date.now(),
-        });
-        return { id: cuerpo.ID, estado: 'simulado' };
-      } catch (err) { return { id: String(x.clave || ''), estado: 'error', error: String(err && err.message ? err.message : err).slice(0, 300) }; }
+      try { return crearVenta_(fecha, x, d, cli, quien, m); }
+      catch (err) { return { id: String(x.clave || ''), estado: 'error', error: String(err && err.message ? err.message : err).slice(0, 300) }; }
     });
-    return { ok: true, modo: 'simulacion', resultados: res };
+    return { ok: true, modo: m, resultados: res };
   }
   return { ok: false, error: 'Acción no válida.' };
 }
@@ -637,6 +644,81 @@ function armarVenta_(fecha, x, d, cli) {
     IDClienteProveedor: c[2], CodigoClienteProveedor: n, IDAlmacen: VENTA.IDAlmacen,
     Lineas: lineas,
   };
+}
+
+function crearVenta_(fecha, x, d, cli, quien, m) {
+  const id = idVenta_(fecha, x.clave), ruta = 'adz_envios/' + id;
+  const lock = LockService.getScriptLock();
+  lock.waitLock(30000);
+  try {
+    const ya = leerFs_(ruta);
+    if (ya && ya.estado === 'creado') return { id: id, estado: 'creado', documento: ya.documento || '', yaEstaba: true };
+    const cuerpo = armarVenta_(fecha, x, d, cli);
+    const base = {
+      tipo: 'PV', modo: m, fecha: fecha, origen: String(x.origen || ''), cliente: String(cuerpo.CodigoClienteProveedor),
+      clienteNombre: cli[num_(x.cliente)][0], lineas: cuerpo.Lineas.length, json: JSON.stringify(cuerpo), documento: '', error: '',
+      por: quien.uid, porNombre: quien.nombre, ts: Date.now(),
+    };
+    const guarda = extra => escribirFs_(ruta, Object.assign({}, base, extra));
+    const creado = (doc, r) => {
+      const imp = r && r.ImporteTotal !== undefined && r.ImporteTotal !== null ? Number(r.ImporteTotal) : '';
+      guarda({ estado: 'creado', documento: doc, importe: imp, respuesta: JSON.stringify(r).slice(0, 1500) });
+      PropertiesService.getScriptProperties().setProperty('ULTIMA_VENTA', id);
+      return { id: id, estado: 'creado', documento: doc, importe: imp };
+    };
+    // Si un intento anterior falló o se quedó a medias, pudo llegar a crearse: se mira en iGes2 antes de mandar otra vez.
+    // Si no se puede mirar, se para aquí (mejor no crear que crear dos).
+    if (ya && (ya.estado === 'error' || ya.estado === 'enviando')) {
+      const v = ventaPorId_(id);
+      if (v) return Object.assign(creado(docDe_(v), v), { yaEstaba: true });
+    }
+    if (m !== 'pruebas') { guarda({ estado: 'simulado' }); return { id: id, estado: 'simulado' }; }
+    comprobarSerieVenta_();
+    guarda({ estado: 'enviando' });
+    let r;
+    try { r = enviarVenta_(cuerpo); }
+    catch (err) {
+      const msg = String(err && err.message ? err.message : err).slice(0, 500);
+      guarda({ estado: 'error', error: msg });
+      return { id: id, estado: 'error', error: msg };
+    }
+    return creado(docDe_(r), r && r.data ? (Array.isArray(r.data) ? r.data[0] : r.data) : r);
+  } finally { lock.releaseLock(); }
+}
+
+function ventaPorId_(id) {
+  return (leer_('/iges2api/api/Ventas', { filters: 'ID:eq:' + id, limit: 1 }).data || []).filter(v => String(v.ID) === id)[0] || null;
+}
+function comprobarSerieVenta_() {
+  const ids = leerTabla_('Series', {}, 5).map(s => String(s.ID === undefined ? s.IDSerie : s.ID));
+  if (ids.indexOf(VENTA.IDSerie) < 0) throw new Error('La serie ' + VENTA.IDSerie + ' no existe en iGes2. No se mandó nada. Series de ventas: ' + (ids.filter(i => i.charAt(0) === '0').join(', ') || 'ninguna') + '.');
+}
+
+// EL ÚNICO ENVÍO DE VENTAS A iGes2. Solo se llega aquí con VENTAS_MODO = pruebas y tras confirmar en la app.
+function enviarVenta_(cuerpo) {
+  if (modoVentas_() !== 'pruebas') throw new Error('VENTAS_MODO no es pruebas.');
+  const p = PropertiesService.getScriptProperties();
+  const base = String(p.getProperty('ADZ_URL') || '').replace(/\/+$/, ''), token = p.getProperty('ADZ_TOKEN');
+  if (!base || !token) throw new Error('Faltan las propiedades ADZ_URL y/o ADZ_TOKEN del script.');
+  const r = UrlFetchApp.fetch(base + '/iges2api/api/Ventas', {
+    method: 'post', muteHttpExceptions: true, contentType: 'application/json', payload: JSON.stringify(cuerpo),
+    headers: { Authorization: 'Bearer ' + token, Accept: 'application/json' },
+  });
+  const txt = r.getContentText();
+  if (r.getResponseCode() >= 300) throw new Error('iGes2 ' + r.getResponseCode() + ': ' + txt.slice(0, 400));
+  try { return JSON.parse(txt); } catch (e) { return { texto: txt }; }
+}
+
+/** Solo lectura: deja en el registro cómo quedó en iGes2 el último pedido de cliente creado (sin el nombre del cliente). */
+function verVenta() {
+  const id = PropertiesService.getScriptProperties().getProperty('ULTIMA_VENTA');
+  if (!id) { console.log('Todavía no se ha creado ningún pedido de cliente desde la app.'); return; }
+  const v = ventaPorId_(id);
+  if (!v) { console.log('No se encontró en iGes2 el pedido ' + id + '.'); return; }
+  console.log('Pedido ' + v.Documento + ' · ' + v.IDTipoDocumento + ' · serie ' + v.IDSerie + ' · almacén ' + v.IDAlmacen + ' · cliente ' + v.CodigoClienteProveedor
+    + ' · fecha ' + v.FechaHora + ' · importe ' + v.ImporteTotal + ' · ID ' + v.ID);
+  (v.Lineas || []).forEach(l => console.log('   · ' + l.CodigoProducto + ' · ' + l.Titulo + ' · unidades ' + l.Unidades + ' · envases ' + l.NumeroEnvases + ' de ' + l.UnidadesEnvase
+    + ' · precio ' + l.Precio + ' · tarifa ' + l.IDTarifa + ' · IVA ' + l.PorcentajeIVA + ' % · importe ' + l.ImporteFinal));
 }
 
 // Clientes de iGes2: nº → [nombre, de baja, ID]. Se guardan 1 hora para no leerlos en cada toque.

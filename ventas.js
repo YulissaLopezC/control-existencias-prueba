@@ -3,8 +3,8 @@
 //
 // Un pedido de VENTA (PV) por cada pedido de la lista diaria, por los extras de última hora de cada cliente (aparte)
 // y por los que oficina cree aquí. Solo pedidos: nada de albaranes, facturas ni cobros.
-// POR AHORA TODO ES SIMULACIÓN: el script «Conexión ADZ» arma el pedido y lo apunta, pero no tiene forma de
-// mandar ventas a iGes2 (da igual lo que diga ADZ_MODO, que es solo para los pedidos a proveedores).
+// El modo lo manda el script «Conexión ADZ» con su propiedad VENTAS_MODO (ADZ_MODO es solo para proveedores):
+// sin poner = simulación, no se manda nada; «pruebas» = se crea en iGes2, serie X y almacén 10, de uno en uno y hasta 3 líneas.
 // Estado de cada pedido: Firestore «adz_envios», con ID «CV-…» (los de proveedores empiezan por «CE-…»).
 //
 // Módulo aparte: app.js solo lo carga para oficina con marca «dev». No cambia la lista del día ni los extras:
@@ -23,7 +23,7 @@ const numCli = v => String(v ?? '').trim().toUpperCase().replace(/^0+(?=.)/, '')
 const sinT = t => String(t || '').normalize('NFD').replace(/[̀-ͯ]/g, '').toLowerCase();
 const idEnvio = clave => 'CV-' + F.replace(/-/g, '') + '-' + clave;                 // igual que idVenta_ en el script
 const ORIGEN = { lista: 'Lista diaria', extra: 'Extra de última hora', nuevo: 'Creado aquí' };
-const ESTADOS = { revisar: ['Por revisar', 'gris'], revisado: ['Revisado', 'azul'], simulado: ['Simulado', 'ok'], error: ['Error', 'bad'] };
+const ESTADOS = { revisar: ['Por revisar', 'gris'], revisado: ['Revisado', 'azul'], simulado: ['Simulado', 'azul'], enviando: ['Enviando…', 'warn'], creado: ['Creado en iGes2', 'ok'], error: ['Error', 'bad'] };
 const MAX_SUG = 8;
 
 let api = null, caja = null, montado = false, F = null;
@@ -62,14 +62,18 @@ const cliente = x => (prep && codCli(x) && prep.clientes[codCli(x)]) || null;   
 const nombreDe = x => x.tipo === 'nuevo' ? ((cliente(x) || [])[0] || 'Pedido nuevo') : x.nombre;
 const sinProducto = l => !!prep && l.um !== undefined && prep.productos[l.c] === null;
 const envioDe = x => envios[idEnvio(x.clave)] || null;
-function estadoDe(x) { if (revisados[x.clave]) return 'revisado'; const e = envioDe(x); return e && ESTADOS[e.estado] ? e.estado : 'revisar'; }
+const bloqueado = x => ['creado', 'enviando'].includes((envioDe(x) || {}).estado);
+const real = () => !!prep && prep.modo === 'pruebas';
+function estadoDe(x) { const e = envioDe(x); if (bloqueado(x)) return e.estado; if (revisados[x.clave]) return 'revisado'; return e && ESTADOS[e.estado] ? e.estado : 'revisar'; }
 // Por qué no se puede crear todavía ('' = se puede).
 function pega(x) {
+  if (bloqueado(x)) return '';
   if (!codCli(x)) return 'Elige el cliente de iGes2.';
   if (!cliente(x)) return `El cliente nº ${codCli(x)} no existe en iGes2: elige el correcto.`;
   if (cliente(x)[1]) return 'Este cliente está de baja en iGes2.';
   const a = activas(x); if (!a.length) return 'Añade al menos un producto.';
   if (a.some(sinProducto)) return 'Quita los productos que no existen en iGes2.';
+  if (real() && a.length > prep.pedido.maxLineas) return `En pruebas, ${prep.pedido.maxLineas} productos como máximo: quita ${a.length - prep.pedido.maxLineas}.`;
   return '';
 }
 const paraScript = x => ({ clave: x.clave, origen: x.tipo, cliente: codCli(x), lineas: activas(x).map(l => ({ c: l.c, d: l.d, q: cantDe(x, l), um: l.um })) });
@@ -101,6 +105,7 @@ async function cargarCatalogo() {
 }
 async function vista(x) {
   if (verJson[x.clave]) { delete verJson[x.clave]; pintar(); return; }
+  if (bloqueado(x)) { try { verJson[x.clave] = JSON.stringify(JSON.parse(envioDe(x).json), null, 2); } catch (e) { verJson[x.clave] = envioDe(x).json || ''; } pintar(); return; }
   verJson[x.clave] = 'Preparando…'; pintar();
   let t;
   try { t = JSON.stringify((await pedir({ accion: 'ventasVista', fecha: F, pedidos: [paraScript(x)] })).resultados[0].json, null, 2); }
@@ -111,11 +116,11 @@ async function vista(x) {
 async function crear(lista) {
   dlg = null; ocupado = true; err = ''; pintar();
   try {
-    const r = (await pedir({ accion: 'ventasCrear', fecha: F, pedidos: lista.map(paraScript) })).resultados || [];
-    const mal = r.filter(x => x.estado === 'error');
+    const r = (await pedir({ accion: 'ventasCrear', fecha: F, modo: prep.modo, pedidos: lista.map(paraScript) })).resultados || [];
+    const mal = r.filter(x => x.estado === 'error'), hecho = r.find(x => x.estado === 'creado');
     lista.forEach((x, i) => { if (r[i] && r[i].estado !== 'error') delete revisados[x.clave]; });
     if (mal.length) err = mal.map(x => x.error).join(' · ');
-    api.toast(mal.length ? `${mal.length} con error: revísalos` : `Simulado: ${r.length} pedido${r.length === 1 ? '' : 's'} (no se mandó a iGes2)`);
+    api.toast(mal.length ? `${mal.length} con error: revísalos` : hecho ? (hecho.yaEstaba ? `Ya estaba creado: ${hecho.documento}` : `Creado en iGes2: ${hecho.documento}`) : `Simulado: ${r.length} pedido${r.length === 1 ? '' : 's'} (no se mandó a iGes2)`);
   } catch (e) { err = e.message; }
   ocupado = false; pintar();
 }
@@ -138,14 +143,14 @@ function pintar() {
   if (DEMO) { caja.innerHTML = '<p class="small">No está en la versión de prueba: necesita los clientes y productos de iGes2.</p>'; return; }
   if (!F) { caja.innerHTML = '<p class="small">Cuando se cargue el día aparecerán aquí sus pedidos.</p>'; return; }
   const xs = pedidosDia();
-  let h = '<div class="pv-sim">Simulación: no se manda nada a iGes2</div>';
+  let h = real() ? '<div class="pv-sim pv-real">Pruebas: los pedidos SÍ se crean en iGes2</div>' : prep ? '<div class="pv-sim">Simulación: no se manda nada a iGes2</div>' : '';
   if (!prep) {
     h += `<p class="small" style="margin:0">Hay ${xs.length} pedidos de clientes el ${fmtF(F)}. Se comprueban sus clientes y productos en iGes2; no se crea nada.</p>
       <button type="button" class="btn" data-pv="preparar" ${ocupado ? 'disabled' : ''}>${ocupado ? 'Preparando…' : 'Preparar pedidos de clientes'}</button>`;
   } else {
-    const listos = xs.filter(x => estadoDe(x) === 'revisado' && !pega(x)).length, hechos = xs.filter(x => estadoDe(x) === 'simulado').length;
-    h += `<dl class="pv-kv"><dt>Pedidos del día</dt><dd>${xs.length}</dd><dt>Simulados</dt><dd>${hechos} de ${xs.length}</dd><dt>Serie y almacén</dt><dd>${esc(prep.pedido.serie)} y ${esc(prep.pedido.almacen)} (los de prueba)</dd></dl>
-      <div class="pv-row"><button type="button" class="btn wa" data-pv="todos" ${listos && !ocupado ? '' : 'disabled'}>Simular los revisados (${listos})</button><button type="button" class="btn ghost" data-pv="nuevo">+ Nuevo pedido</button></div>
+    const listos = xs.filter(x => estadoDe(x) === 'revisado' && !pega(x)).length, hechos = xs.filter(x => estadoDe(x) === (real() ? 'creado' : 'simulado')).length;
+    h += `<dl class="pv-kv"><dt>Pedidos del día</dt><dd>${xs.length}</dd><dt>${real() ? 'Creados' : 'Simulados'}</dt><dd>${hechos} de ${xs.length}</dd><dt>Serie y almacén</dt><dd>${esc(prep.pedido.serie)} y ${esc(prep.pedido.almacen)} (los de prueba)</dd></dl>
+      <div class="pv-row">${real() ? '' : `<button type="button" class="btn wa" data-pv="todos" ${listos && !ocupado ? '' : 'disabled'}>Simular los revisados (${listos})</button>`}<button type="button" class="btn ghost" data-pv="nuevo">+ Nuevo pedido</button><button type="button" class="btn ghost" data-pv="preparar" ${ocupado ? 'disabled' : ''}>Actualizar</button></div>
       <input class="field" type="search" data-pv-busca value="${esc(busca)}" placeholder="Buscar cliente por nombre o número" aria-label="Buscar cliente" autocomplete="off">
       <div class="pv-row pv-fil">${[['todos', 'Todos'], ['lista', 'Lista diaria'], ['extra', 'Extras']].map(([k, t]) => `<button type="button" data-pv-f="${k}" aria-pressed="${filtro === k}">${t}</button>`).join('')}</div>
       <div class="pv-lista">${listaHtml(xs)}</div>
@@ -157,29 +162,32 @@ function pintar() {
 }
 const listaHtml = xs => visibles(xs).map(x => tarjeta(x, xs)).join('') || '<p class="small" style="margin:0">Ningún pedido coincide.</p>';
 function tarjeta(x, xs) {
-  const e = estadoDe(x), [t, c] = ESTADOS[e], env = envioDe(x), ab = abierto === x.clave, act = activas(x), p = pega(x);
+  const e = estadoDe(x), [t, c] = ESTADOS[e], env = envioDe(x), ab = abierto === x.clave, act = activas(x), p = pega(x), bloq = bloqueado(x);
   let h = `<div class="pv-ped${ab ? ' ab' : ''}"><button type="button" class="pv-cab" data-pv-ab="${esc(x.clave)}" aria-expanded="${ab}"><b>${esc(nombreDe(x))}</b>
-    <small>${ORIGEN[x.tipo]} · ${nProd(act.length)}${e === 'simulado' ? ' · ' + esc(env.porNombre || '') : ''}</small><span class="pv-est ${p ? 'warn' : c}">${p ? 'Falta algo' : t}</span></button>`;
+    <small>${ORIGEN[x.tipo]} · ${nProd(act.length)}${e === 'creado' ? ` · Pedido ${esc(env.documento || '')}` : e === 'simulado' ? ' · ' + esc(env.porNombre || '') : ''}</small><span class="pv-est ${p ? 'warn' : c}">${p ? 'Falta algo' : t}</span></button>`;
   if (!ab) return h + '</div>';
   const cl = cliente(x), otro = codCli(x) && xs.find(y => y !== x && codCli(y) === codCli(x)), dudosas = act.filter(l => !['UNIDAD', 'UD', 'UDS'].includes(l.um));
   h += '<div class="pv-cuerpo">';
+  if (e === 'creado') h += `<div class="pv-sim">Pedido ${esc(env.documento || '')} creado en iGes2${typeof env.importe === 'number' ? ` · ${env.importe.toFixed(2).replace('.', ',')} €` : ''}</div><p class="small" style="margin:0">Creado por ${esc(env.porNombre || '')}. Ya no se cambia desde la app: las correcciones se hacen en iGes2.</p>`;
+  if (e === 'enviando') h += `<p class="small" style="margin:0">Se está enviando a iGes2. Si sigue así más de un minuto, comprueba si llegó a crearse.</p><button type="button" class="btn ghost" data-pv-crear="${esc(x.clave)}" ${ocupado ? 'disabled' : ''}>Comprobar en iGes2</button>`;
+  if (env && env.estado === 'error') h += `<div class="pv-aviso mal"><b>No se pudo crear</b><span class="small">${esc(env.error || '')}. Al reintentar se mira antes si llegó a iGes2, para no duplicarlo.</span></div>`;
   if (cl) h += `<dl class="pv-kv"><dt>Documento</dt><dd>PV · Pedido de venta</dd><dt>Cliente en iGes2</dt><dd>${esc(codCli(x))} · ${esc(cl[0])}</dd>${x.tipo !== 'nuevo' ? `<dt>Pedido de la lista</dt><dd>${esc(x.p)}</dd>` : ''}<dt>Precio</dt><dd>Lo pone iGes2 (por confirmar)</dd></dl>`;
-  if (!cl || cliSel[x.clave]) h += cl ? `<button type="button" class="pv-link" data-pv-nocli="${esc(x.clave)}">Cambiar cliente</button>` : buscador('cli', x.clave, 'Cliente de iGes2', 'Nombre o número');
-  if (otro) h += `<div class="pv-aviso"><b>Este cliente tiene otro pedido hoy</b><span class="small">Se crearían por separado. Comprueba que no se repitan productos.</span></div>`;
-  if (dudosas.length) h += `<div class="pv-aviso"><b>Cajas o piezas al peso, por confirmar</b><span class="small">${dudosas.map(l => `${esc(l.d)} (${esc(l.um)})`).join(', ')}: falta saber si iGes2 espera unidades, cajas o kilos. En la simulación va la cantidad de la lista.</span></div>`;
+  if (!bloq && (!cl || cliSel[x.clave])) h += cl ? `<button type="button" class="pv-link" data-pv-nocli="${esc(x.clave)}">Cambiar cliente</button>` : buscador('cli', x.clave, 'Cliente de iGes2', 'Nombre o número');
+  if (otro && !bloq) h += `<div class="pv-aviso"><b>Este cliente tiene otro pedido hoy</b><span class="small">Se crearían por separado. Comprueba que no se repitan productos.</span></div>`;
+  if (dudosas.length && !bloq) h += `<div class="pv-aviso"><b>Cajas o piezas al peso</b><span class="small">${dudosas.map(l => `${esc(l.d)} (${esc(l.um)})`).join(', ')}: se manda la cantidad de la lista como unidades. Compruébalo en iGes2 después de crearlo.</span></div>`;
   h += x.lineas.map(l => {
     const fu = fuera(x, l), q = cantDe(x, l), id = esc(x.clave + '|' + l.c);
     return `<div class="pv-lin${fu ? ' fuera' : ''}"><div><div class="pv-nom">${esc(l.d)}</div><div class="pv-cod">${esc(l.c)} · ${esc(l.um)}${q !== l.q ? ` · antes ${esc(fmtQ(l.q))}` : ''}</div>${!fu && sinProducto(l) ? '<div class="pv-mal">No existe en iGes2</div>' : ''}</div>
-      <div class="pv-cant">${fu ? `<b>${esc(fmtQ(q))}</b>` : `<button type="button" data-pv-m="${id}" aria-label="Menos">−</button><input class="field" inputmode="decimal" data-pv-q="${id}" value="${esc(fmtQ(q))}" aria-label="Cantidad de ${esc(l.d)}"><button type="button" data-pv-p="${id}" aria-label="Más">+</button>`}</div>
-      <button type="button" class="pv-quitar" data-pv-x="${id}">${fu ? '↩ Deshacer' : 'Quitar del pedido'}</button></div>`;
+      <div class="pv-cant">${fu || bloq ? `<b>${esc(fmtQ(q))}</b>` : `<button type="button" data-pv-m="${id}" aria-label="Menos">−</button><input class="field" inputmode="decimal" data-pv-q="${id}" value="${esc(fmtQ(q))}" aria-label="Cantidad de ${esc(l.d)}"><button type="button" data-pv-p="${id}" aria-label="Más">+</button>`}</div>
+      ${bloq ? '' : `<button type="button" class="pv-quitar" data-pv-x="${id}">${fu ? '↩ Deshacer' : 'Quitar del pedido'}</button>`}</div>`;
   }).join('');
-  if (x.tipo === 'nuevo') h += Array.isArray(catalogo) ? buscador('pro', x.clave, 'Añadir producto', 'Nombre o código') : `<p class="small" style="margin:0">${catalogo ? 'Cargando los productos de iGes2…' : '<button type="button" class="pv-link" data-pv="catalogo">Cargar los productos de iGes2</button>'}</p>`;
+  if (x.tipo === 'nuevo' && !bloq) h += Array.isArray(catalogo) ? buscador('pro', x.clave, 'Añadir producto', 'Nombre o código') : `<p class="small" style="margin:0">${catalogo ? 'Cargando los productos de iGes2…' : '<button type="button" class="pv-link" data-pv="catalogo">Cargar los productos de iGes2</button>'}</p>`;
   if (p) h += `<p class="pv-err" style="margin:0">${esc(p)}</p>`;
-  else h += `<button type="button" class="btn ghost" data-pv-json="${esc(x.clave)}">${verJson[x.clave] ? 'Ocultar lo que se mandaría' : 'Ver lo que se mandaría a iGes2'}</button>`;
+  else h += `<button type="button" class="btn ghost" data-pv-json="${esc(x.clave)}">${verJson[x.clave] ? 'Ocultar el detalle' : bloq ? 'Ver lo que se mandó a iGes2' : 'Ver lo que se manda a iGes2'}</button>`;
   if (verJson[x.clave]) h += `<pre class="pv-json">${esc(verJson[x.clave])}</pre>`;
-  h += `<div class="pv-row">${e === 'revisado' ? '' : `<button type="button" class="btn ghost" data-pv-rev="${esc(x.clave)}" ${p ? 'disabled' : ''}>Marcar revisado</button>`}
-    <button type="button" class="btn wa" data-pv-crear="${esc(x.clave)}" ${p || ocupado ? 'disabled' : ''}>${e === 'simulado' ? 'Simular de nuevo' : 'Simular pedido'}</button></div>`;
-  if (x.tipo === 'nuevo') h += `<button type="button" class="pv-quitar" data-pv-borrar="${esc(x.clave)}">Descartar este pedido nuevo</button>`;
+  if (!bloq) h += `<div class="pv-row">${e === 'revisado' ? '' : `<button type="button" class="btn ghost" data-pv-rev="${esc(x.clave)}" ${p ? 'disabled' : ''}>Marcar revisado</button>`}
+    <button type="button" class="btn wa" data-pv-crear="${esc(x.clave)}" ${p || ocupado ? 'disabled' : ''}>${real() ? (env && env.estado === 'error' ? 'Reintentar' : 'Crear pedido en iGes2') : e === 'simulado' ? 'Simular de nuevo' : 'Simular pedido'}</button></div>`;
+  if (x.tipo === 'nuevo' && !bloq) h += `<button type="button" class="pv-quitar" data-pv-borrar="${esc(x.clave)}">Descartar este pedido nuevo</button>`;
   return h + '</div></div>';
 }
 const buscador = (tipo, clave, lbl, ph) => `<label class="pv-bus"><span>${lbl}</span><div class="bus"><input class="field" type="search" data-pv-b="${tipo}" data-clave="${esc(clave)}" placeholder="${ph}" autocomplete="off" autocapitalize="off" spellcheck="false"><div class="sug" hidden></div></div></label>`;
@@ -208,9 +216,9 @@ function pintarDlg() {
   const lista = pedidosDia().filter(x => dlg.includes(x.clave) && !pega(x)); if (!lista.length) { dlg = null; return; }
   const n = lista.reduce((s, x) => s + activas(x).length, 0), noms = lista.slice(0, 4).map(x => esc(nombreDe(x))).join(', ') + (lista.length > 4 ? ` y ${lista.length - 4} más` : '');
   const d = document.createElement('div'); d.id = 'pv-dlg'; d.className = 'pv-modal';
-  d.innerHTML = `<div class="pv-dlg" role="dialog" aria-modal="true" aria-labelledby="pv-dlg-t"><h2 id="pv-dlg-t">¿Simular ${lista.length > 1 ? lista.length + ' pedidos' : 'el pedido'}?</h2><p>${noms} · ${nProd(n)}.</p>
-    <div class="pv-sim">Se guarda en la app, pero no se manda a iGes2.</div>
-    <div class="pv-row"><button type="button" class="btn ghost" data-pv-d="no">Cancelar</button><button type="button" class="btn wa" data-pv-d="si">Sí, simular</button></div></div>`;
+  d.innerHTML = `<div class="pv-dlg" role="dialog" aria-modal="true" aria-labelledby="pv-dlg-t"><h2 id="pv-dlg-t">${real() ? '¿Crear el pedido en iGes2?' : `¿Simular ${lista.length > 1 ? lista.length + ' pedidos' : 'el pedido'}?`}</h2><p>${noms} · ${nProd(n)}.</p>
+    ${real() ? `<div class="pv-aviso"><b>Se crea de verdad en iGes2</b><span class="small">Serie ${esc(prep.pedido.serie)} y almacén ${esc(prep.pedido.almacen)}, los de prueba. Desde la app no se puede cambiar ni borrar después.</span></div>` : '<div class="pv-sim">Se guarda en la app, pero no se manda a iGes2.</div>'}
+    <div class="pv-row"><button type="button" class="btn ghost" data-pv-d="no">Cancelar</button><button type="button" class="btn wa" data-pv-d="si">${real() ? 'Sí, crear' : 'Sí, simular'}</button></div></div>`;
   document.body.appendChild(d);
   d.querySelector('[data-pv-d="si"]').focus();
 }
@@ -274,7 +282,8 @@ const CSS_PV = `
 .pv-fil button{flex:1;min-height:44px;border:1px solid var(--line);border-radius:8px;background:var(--surface);color:var(--fg);font-weight:600}
 .pv-fil button[aria-pressed=true]{background:var(--accent);border-color:var(--accent);color:var(--accent-fg,#fff)}
 .pv-lista{display:grid;gap:10px}
-.pv-aviso{background:var(--warn-bg);border-radius:10px;padding:10px 12px;display:grid;gap:4px}.pv-aviso>b{color:var(--warn)}
+.pv-aviso{background:var(--warn-bg);border-radius:10px;padding:10px 12px;display:grid;gap:4px}.pv-aviso>b{color:var(--warn)}.pv-aviso.mal{background:var(--bad-bg)}.pv-aviso.mal>b{color:var(--bad)}
+.pv-sim.pv-real{background:var(--warn-bg);color:var(--warn)}
 .pv-ped{border:1px solid var(--line);border-radius:12px;background:var(--surface)}.pv-ped.ab{border-color:var(--accent)}
 .pv-cab{display:grid;grid-template-columns:minmax(0,1fr) auto;gap:2px 10px;align-items:center;width:100%;text-align:left;background:none;border:0;padding:12px 14px;min-height:56px;color:var(--fg)}
 .pv-cab b{overflow-wrap:anywhere}.pv-cab small{color:var(--muted);grid-column:1}.pv-cab .pv-est{grid-row:1/3;grid-column:2}
