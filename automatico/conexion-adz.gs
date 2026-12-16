@@ -12,7 +12,8 @@
  * la app, pero NO lo manda a ADZ. El único POST a ADZ está en enviarAdz_ y solo se usa con
  * ADZ_MODO = pruebas o real. Nunca hay PUT ni DELETE.
  *
- * Pedidos de clientes (PV), paso 1 (15/12/2026): explorarVentas, solo lectura. Todavía no crea pedidos de venta.
+ * Pedidos de clientes (PV), 15/12/2026: explorarVentas (solo lectura) y ventas_ (solo simulación). Todavía no se
+ * crean pedidos de venta en iGes2.
  *
  * Es un script aparte: no tiene nada que ver con lector-albaranes.gs ni gestor-pines.gs.
  *
@@ -443,6 +444,9 @@ function doPost(e) {
     const yo = leerFs_('usuarios/' + yoUid);
     if (!yo || yo.rol !== 'oficina') return json_({ ok: false, error: 'Solo oficina puede crear pedidos en ADZ.' });
 
+    // Pedidos de clientes (PV): aparte y solo simulación. Ver ventas_.
+    if (String(p.accion || '').indexOf('ventas') === 0) return json_(ventas_(p, { uid: yoUid, nombre: yo.nombre || yoUid }));
+
     if (p.accion === 'preparar') {
       const d = datos_();
       const res = {};
@@ -560,6 +564,93 @@ function enviarAdz_(cuerpo) {
 function docDe_(r) {
   const o = (r && r.data) ? (Array.isArray(r.data) ? r.data[0] : r.data) : r;
   return String((o && (o.Documento || o.Numero || o.ID)) || '');
+}
+
+/* =====================================================================================================
+ * PEDIDOS DE CLIENTES (PV) — Oficina → Pedidos de clientes a iGes2 en la app (ventas.js) · 15/12/2026
+ *
+ * SOLO SIMULACIÓN: arma el pedido de venta y lo apunta en Firestore (adz_envios, ID «CV-…»). En esta parte NO hay
+ * ningún envío a iGes2, diga lo que diga ADZ_MODO (que es solo para los pedidos a proveedores).
+ * Campos sacados de pedidos de venta reales (explorarVentas): TipoMovimiento 0 y serie con prefijo 0
+ * (la A es «0A»; en compras es «1A»). Por comprobar: que exista la serie «0X» y cómo van las cajas y los kilos.
+ * ===================================================================================================== */
+const VENTA = { IDTipoDocumento: 'PV', TipoMovimiento: 0, CodigoSerie: 'X', IDSerie: '0X', IDAlmacen: 10 };
+
+function ventas_(p, quien) {
+  if (p.accion === 'ventasPreparar') {
+    const d = datos_(), prod = {};
+    (p.codigos || []).slice(0, 2000).forEach(c => { const k = String(c).trim().toUpperCase(); prod[k] = d.productos[k] ? 1 : null; });
+    return { ok: true, modo: 'simulacion', clientes: clientesVenta_(), productos: prod, pedido: { serie: VENTA.CodigoSerie, almacen: VENTA.IDAlmacen } };
+  }
+  if (p.accion === 'ventasCatalogo') {
+    const pr = datos_().productos;
+    return { ok: true, productos: Object.keys(pr).map(k => [k, pr[k][3] || k]) };
+  }
+  if (p.accion === 'ventasVista' || p.accion === 'ventasCrear') {
+    const fecha = String(p.fecha || '');
+    if (!/^\d{4}-\d{2}-\d{2}$/.test(fecha)) return { ok: false, error: 'Fecha no válida.' };
+    const pedidos = (p.pedidos || []).slice(0, 100);
+    if (!pedidos.length) return { ok: false, error: 'No hay pedidos.' };
+    const d = datos_(), cli = clientesVenta_();
+    if (p.accion === 'ventasVista') return { ok: true, modo: 'simulacion', resultados: pedidos.map(x => ({ id: idVenta_(fecha, x.clave), json: armarVenta_(fecha, x, d, cli) })) };
+    const res = pedidos.map(x => {
+      try {
+        const cuerpo = armarVenta_(fecha, x, d, cli);
+        escribirFs_('adz_envios/' + cuerpo.ID, {
+          tipo: 'PV', estado: 'simulado', modo: 'simulacion', fecha: fecha, origen: String(x.origen || ''), cliente: String(cuerpo.CodigoClienteProveedor),
+          clienteNombre: cli[num_(x.cliente)][0], lineas: cuerpo.Lineas.length, json: JSON.stringify(cuerpo), documento: '', error: '',
+          por: quien.uid, porNombre: quien.nombre, ts: Date.now(),
+        });
+        return { id: cuerpo.ID, estado: 'simulado' };
+      } catch (err) { return { id: String(x.clave || ''), estado: 'error', error: String(err && err.message ? err.message : err).slice(0, 300) }; }
+    });
+    return { ok: true, modo: 'simulacion', resultados: res };
+  }
+  return { ok: false, error: 'Acción no válida.' };
+}
+
+// Un ID fijo por pedido y día: cuando se cree de verdad, un reintento no duplicará. Igual que idEnvio en ventas.js.
+function idVenta_(fecha, clave) {
+  const k = String(clave || '');
+  if (!/^[A-Za-z0-9]{1,40}$/.test(k)) throw new Error('Pedido no válido: ' + k);
+  return 'CV-' + fecha.replace(/-/g, '') + '-' + k;
+}
+
+function armarVenta_(fecha, x, d, cli) {
+  const k = num_(x.cliente === undefined || x.cliente === null ? '' : x.cliente), c = cli[k];
+  if (!k || !c) throw new Error('El cliente ' + (k || '(vacío)') + ' no existe en iGes2.');
+  if (c[1]) throw new Error('El cliente ' + k + ' está de baja en iGes2.');
+  const lineas = (x.lineas || []).map(l => {
+    const cod = String(l.c || '').trim().toUpperCase(), q = Number(l.q), info = d.productos[cod];
+    if (!cod || !(q > 0)) return null;
+    if (!info) throw new Error('El producto ' + cod + ' no existe en iGes2.');
+    const o = { ID: Utilities.getUuid(), CodigoProducto: cod, Titulo: info[3] || String(l.d || cod), Unidades: q };
+    if (info[1] !== null) o.IDProducto = info[1];
+    return o;
+  }).filter(Boolean);
+  if (!lineas.length) throw new Error('El pedido no tiene líneas.');
+  const n = isNaN(Number(k)) ? k : Number(k);
+  return {
+    ID: idVenta_(fecha, x.clave),
+    IDTipoDocumento: VENTA.IDTipoDocumento, TipoMovimiento: VENTA.TipoMovimiento, IDSerie: VENTA.IDSerie, CodigoSerie: VENTA.CodigoSerie,
+    FechaHora: Utilities.formatDate(new Date(), ZONA_ADZ, "yyyy-MM-dd'T'HH:mm:ss"),
+    IDClienteProveedor: c[2], CodigoClienteProveedor: n, IDAlmacen: VENTA.IDAlmacen,
+    Lineas: lineas,
+  };
+}
+
+// Clientes de iGes2: nº → [nombre, de baja, ID]. Se guardan 1 hora para no leerlos en cada toque.
+function clientesVenta_() {
+  const cache = CacheService.getScriptCache(), g = cache.get('clientes_pv');
+  if (g) return JSON.parse(g);
+  const r = {};
+  leerTabla_('Clientes', { fields: 'ID,CodigoCliente,NombreComercial,NombreFiscal,Baja' }, MAX_PAGINAS).forEach(c => {
+    if (c.CodigoCliente === undefined || c.CodigoCliente === null || c.CodigoCliente === '') return;
+    r[num_(c.CodigoCliente)] = [String(c.NombreComercial || c.NombreFiscal || 'Cliente ' + c.CodigoCliente), /^(0|false|no|null|undefined|)$/i.test(String(c.Baja).trim()) ? 0 : 1, c.ID];
+  });
+  if (!Object.keys(r).length) throw new Error('iGes2 no devolvió clientes.');
+  try { cache.put('clientes_pv', JSON.stringify(r), 3600); } catch (e) { console.warn('clientes sin caché: ' + e.message); }
+  return r;
 }
 
 /* ---------- sesión de Firebase y Firestore (cuenta de servicio, como «Gestor de PIN») ---------- */
