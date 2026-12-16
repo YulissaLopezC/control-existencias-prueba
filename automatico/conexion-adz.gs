@@ -12,6 +12,8 @@
  * la app, pero NO lo manda a ADZ. El único POST a ADZ está en enviarAdz_ y solo se usa con
  * ADZ_MODO = pruebas o real. Nunca hay PUT ni DELETE.
  *
+ * Pedidos de clientes (PV), paso 1 (15/12/2026): explorarVentas, solo lectura. Todavía no crea pedidos de venta.
+ *
  * Es un script aparte: no tiene nada que ver con lector-albaranes.gs ni gestor-pines.gs.
  *
  * Instalación (una sola vez):
@@ -123,6 +125,132 @@ function explorarProductos() {
   res.setName('Resumen');
   res.getRange(1, 1, 2, 2).setValues([['Productos leídos', String(filas.length - 1)], ['¿Completo?', completo ? 'Sí' : 'No (se paró por tiempo en la página ' + page + ')']]);
   console.log('Listo. ' + (filas.length - 1) + ' productos. Hoja: ' + libro.getUrl());
+}
+
+/**
+ * Pedidos de clientes (PV) · paso 1, SOLO LECTURA (15/12/2026). No crea ni cambia nada en iGes2 ni en la app.
+ * Responde a lo que hace falta saber antes de programar los pedidos de clientes:
+ *   1. ¿El token deja leer Ventas? (Si deja CREAR no se sabe hasta la prueba de creación.)
+ *   2. ¿Qué tipos de documento, series y campos llevan los pedidos de venta que ya existen?
+ *   3. ¿Los nº de cliente de la lista diaria son los mismos en iGes2?
+ *   4. ¿Los pedidos de la última lista ya están en iGes2? (Si alguien los pasa, se duplicarían.)
+ * Deja una hoja nueva en Drive, «Conexión iGes2 · Ventas · <fecha>», y un resumen sin nombres en el registro.
+ * Los datos personales de los ejemplos (NIF, teléfono, dirección, correo, banco…) salen como «(oculto)».
+ */
+function explorarVentas() {
+  const libro = SpreadsheetApp.create('Conexión iGes2 · Ventas · ' + Utilities.formatDate(new Date(), ZONA_ADZ, 'dd-MM-yyyy HH:mm'));
+  const resumen = [['Qué', 'Resultado']];
+  const apunta = (que, res) => { resumen.push([que, String(res)]); console.log(que + ': ' + res); };
+  const intenta = (que, fn) => { try { return fn(); } catch (e) { apunta(que, 'Error: ' + e.message); return null; } };
+
+  // 1 y 2. Ventas más recientes, agrupadas por tipo y serie.
+  const ventas = intenta('Leer Ventas', () => leerTabla_('Ventas', {
+    fields: 'ID,IDTipoDocumento,TipoMovimiento,IDSerie,CodigoSerie,Numero,Documento,FechaHora,IDClienteProveedor,CodigoClienteProveedor,IDAlmacen',
+    order: 'FechaHora DESC',
+  }, 20));
+  if (ventas) {
+    apunta('Leer Ventas', 'OK · ' + ventas.length + ' documentos, del ' + (ventas.length ? ventas[ventas.length - 1].FechaHora + ' al ' + ventas[0].FechaHora : '—'));
+    const grupos = {};
+    ventas.forEach(v => {
+      const k = [v.IDTipoDocumento, v.IDSerie, v.CodigoSerie, v.IDAlmacen].join('|');
+      const g = grupos[k] || (grupos[k] = [v.IDTipoDocumento, v.IDSerie, v.CodigoSerie, v.IDAlmacen, v.TipoMovimiento, 0, v.Documento, v.FechaHora].map(x => x === undefined || x === null ? '' : x));
+      g[5]++;
+    });
+    const filas = Object.keys(grupos).map(k => grupos[k]).sort((a, b) => b[5] - a[5]);
+    hoja_(libro, 'Tipos y series (ventas)', [['IDTipoDocumento', 'IDSerie', 'CodigoSerie', 'IDAlmacen', 'TipoMovimiento', 'Cuántos', 'Ejemplo', 'Más reciente']].concat(filas));
+    filas.slice(0, 8).forEach(g => console.log('   · ' + g[0] + ' · serie ' + g[2] + ' (' + g[1] + ') · almacén ' + (g[3] === '' ? 'vacío' : g[3]) + ' · ' + g[5] + ' documentos'));
+  }
+
+  // 2. Hasta 3 pedidos de venta completos: todos sus campos y los de sus líneas.
+  const pvs = intenta('Pedidos de venta de ejemplo', () => (leer_('/iges2api/api/Ventas', { filters: 'IDTipoDocumento:eq:PV', order: 'FechaHora DESC', limit: 3 }).data || []));
+  if (pvs) {
+    apunta('Pedidos de venta de ejemplo', pvs.length || 'ninguno (no hay documentos PV)');
+    const campos = [['Documento', 'Parte', 'Campo', 'Valor']];
+    const anota = (doc, parte, o) => { const p = planos_(o); Object.keys(p).forEach(k => campos.push([doc, parte, k, ocultar_(k, p[k])])); };
+    pvs.forEach(d => {
+      anota(d.Documento || '', 'Cabecera', d);
+      (d.Lineas || []).slice(0, 3).forEach((l, i) => anota(d.Documento || '', 'Línea ' + (i + 1), l));
+    });
+    hoja_(libro, 'Campos de un PV', campos);
+  }
+
+  // 3 y 4. Última lista del día contra los clientes y las ventas de iGes2.
+  const dia = intenta('Última lista del día', ultimoDia_);
+  const clientes = intenta('Leer Clientes', () => leerTabla_('Clientes', {}, MAX_PAGINAS));
+  if (clientes) apunta('Leer Clientes', clientes.length + ' clientes' + (clientes.length >= MAX_PAGINAS * POR_PAGINA ? ' (hay más; solo se leyeron estos)' : '')
+    + ' · campos: ' + Object.keys(clientes[0] || {}).join(', '));
+  if (dia) {
+    apunta('Última lista del día', dia.fecha + ' · ' + dia.clientes.length + ' pedidos · unidades de medida: ' + dia.ums.join(', '));
+    const porCodigo = {}, porId = {};
+    (clientes || []).forEach(c => {
+      const cod = [c.CodigoCliente, c.CodigoClienteProveedor, c.Codigo].find(x => x !== undefined && x !== null && x !== '');
+      if (cod !== undefined) porCodigo[num_(cod)] = c;
+      if (c.ID !== undefined && c.ID !== null) porId[num_(c.ID)] = c;
+    });
+    const delDia = {};
+    (ventas || []).filter(v => String(v.FechaHora || '').slice(0, 10) === dia.fecha).forEach(v => {
+      [v.CodigoClienteProveedor, v.IDClienteProveedor].forEach(k => {
+        if (k === undefined || k === null || k === '') return;
+        const l = delDia[num_(k)] || (delDia[num_(k)] = []), txt = v.IDTipoDocumento + ' ' + v.Documento;
+        if (l.indexOf(txt) < 0) l.push(txt);
+      });
+    });
+    let igual = 0, otroNombre = 0, falta = 0, conVenta = 0;
+    const filas = [['Pedido (lista)', 'Nº cliente (lista)', 'Nombre (lista)', 'Nombre en iGes2', 'Encontrado por', '¿Coincide?', 'Ventas de ese cliente ese día en iGes2']];
+    dia.clientes.forEach(c => {
+      const k = num_(c.n), x = porCodigo[k] || porId[k], nombres = x ? nombresDe_(x) : [];
+      const ok = nombres.some(n => parecidos_(n, c.nombre));
+      const res = !x ? 'No existe' : ok ? 'Sí' : 'Revisar nombre';
+      if (!x) falta++; else if (ok) igual++; else otroNombre++;
+      const v = delDia[k] || []; if (v.length) conVenta++;
+      filas.push([c.p, c.n, c.nombre, nombres.join(' / '), !x ? '' : porCodigo[k] ? 'código' : 'ID', res, v.join(', ')]);
+    });
+    hoja_(libro, 'Clientes de la lista', filas);
+    if (clientes) apunta('Nº de cliente de la lista en iGes2', igual + ' coinciden · ' + otroNombre + ' con otro nombre (revisar) · ' + falta + ' no existen');
+    if (ventas) {
+      const desde = ventas.length ? String(ventas[ventas.length - 1].FechaHora).slice(0, 10) : '';
+      apunta('Clientes de la lista que ya tienen venta ese día en iGes2', conVenta + ' de ' + dia.clientes.length
+        + (desde && desde >= dia.fecha ? ' (OJO: no se llegó a leer ese día entero)' : ''));
+    }
+  }
+
+  const r = libro.getSheets()[0];
+  r.setName('Resumen');
+  r.getRange(1, 1, resumen.length, 2).setValues(resumen);
+  r.getRange(1, 1, 1, 2).setFontWeight('bold');
+  console.log('Listo. No se ha creado nada en iGes2. Hoja: ' + libro.getUrl());
+}
+
+function num_(v) { return String(v).trim().toUpperCase().replace(/^0+(?=.)/, ''); }
+function ocultar_(campo, valor) {
+  if (valor === undefined || valor === null || valor === '') return '';
+  return /nif|cif|dni|tel[eé]?f|movil|m[oó]vil|mail|correo|direcc|domicilio|postal|poblac|iban|banc|cuenta|nombre|raz[oó]n|contacto|firma|observ|nota|latitud|longitud/i.test(campo) ? '(oculto)' : valor;
+}
+function nombresDe_(c) {
+  return [c.NombreComercial, c.Nombre, c.RazonSocial, c.Titulo].filter((n, i, a) => n && a.indexOf(n) === i).map(String);
+}
+// Mismo nombre, o al menos la mitad de las palabras largas del más corto en común.
+function parecidos_(a, b) {
+  const pal = s => String(s).normalize('NFD').replace(/[̀-ͯ]/g, '').toUpperCase().split(/[^A-Z0-9Ñ]+/).filter(w => w.length > 2);
+  const x = pal(a), y = pal(b);
+  if (!x.length || !y.length) return String(a).trim().toUpperCase() === String(b).trim().toUpperCase();
+  return x.filter(w => y.indexOf(w) >= 0).length >= Math.min(x.length, y.length) / 2;
+}
+// La última lista publicada (colección dias): fecha, pedidos {p: nº pedido, n: nº cliente, nombre} y unidades de medida.
+function ultimoDia_() {
+  const r = UrlFetchApp.fetch(FS_ADZ + ':runQuery', {
+    method: 'post', muteHttpExceptions: true, contentType: 'application/json', headers: { Authorization: 'Bearer ' + tokenFb_() },
+    payload: JSON.stringify({ structuredQuery: { from: [{ collectionId: 'dias' }], orderBy: [{ field: { fieldPath: 'fecha' }, direction: 'DESCENDING' }], limit: 1 } }),
+  });
+  if (r.getResponseCode() !== 200) throw new Error('Firestore ' + r.getResponseCode() + ': ' + r.getContentText().slice(0, 300));
+  const d = (JSON.parse(r.getContentText())[0] || {}).document;
+  if (!d) throw new Error('No hay ninguna lista publicada en la app.');
+  const lista = k => ((((d.fields[k] || {}).arrayValue || {}).values) || []).map(v => {
+    const f = (v.mapValue || {}).fields || {}, o = {};
+    Object.keys(f).forEach(c => { o[c] = f[c].stringValue !== undefined ? f[c].stringValue : f[c].integerValue !== undefined ? f[c].integerValue : ''; });
+    return o;
+  });
+  return { fecha: d.fields.fecha.stringValue, clientes: lista('clientes'), ums: lista('productos').map(p => p.um).filter((u, i, a) => u && a.indexOf(u) === i) };
 }
 
 /* ---------- lectura (solo GET) ---------- */
