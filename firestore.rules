@@ -164,7 +164,10 @@ service cloud.firestore {
     match /almacen_pedidos/{id} {
       allow read: if conSesion();
       allow create: if esOficina();
-      allow update: if conSesion() && resource.data.estado != 'terminado';
+      // Terminado: bloqueado, salvo añadir o corregir los lotes y el albarán en PDF, dejando quién lo hizo («despues»).
+      allow update: if conSesion() && (resource.data.estado != 'terminado'
+        || (request.resource.data.diff(resource.data).affectedKeys().hasOnly(['lotes', 'albPdf', 'despues'])
+          && request.resource.data.despues.uid == request.auth.uid));
       allow delete: if esOficina() && resource.data.estado != 'terminado';
     }
     // Almacén: salidas del almacén (nº del día, fotos y trazabilidad por artículo). Chóferes y oficina.
