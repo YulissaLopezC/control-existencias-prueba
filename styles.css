@@ -735,6 +735,15 @@ body.veh-hoja-abierta{overflow:hidden}
 #res-ent .ent-fila .ok{color:var(--ok);font-weight:700;white-space:nowrap}
 #res-ent .ent-fila .pend{color:var(--warn);font-weight:700;white-space:nowrap}
 #res-ent .ent-fila small{grid-column:1/-1;color:var(--muted)}
+/* Resumen → «Notas en Drive» y su aviso */
+.notas-aviso{background:var(--bad-bg);border:1px solid var(--bad);border-radius:12px;padding:14px}
+.notas-aviso b{color:var(--bad)}.notas-aviso p{margin:4px 0 0}
+.nota-fila{display:grid;grid-template-columns:minmax(0,1fr) auto;gap:2px 8px;padding:10px 2px;border-top:1px solid var(--line)}
+.nota-fila small{grid-column:1/-1;color:var(--muted);overflow-wrap:anywhere}
+.nota-fila span{font-weight:700;white-space:nowrap}.nota-fila .ok{color:var(--ok)}.nota-fila .pend{color:var(--warn)}.nota-fila .mal{color:var(--bad)}.nota-fila .gris{color:var(--muted)}
+.nota-fila a{grid-column:1/-1;justify-self:start;padding:10px 0;color:var(--accent);font-weight:600}
+nav.tabs a.con-aviso{position:relative}
+nav.tabs a.con-aviso::after{content:"";position:absolute;top:4px;right:4px;width:11px;height:11px;border-radius:50%;background:var(--bad);border:2px solid var(--surface)}
 /* Taller: firma con el dedo, salida del taller y botón de historial */
 .veh-pad{position:relative;height:150px;background:#fff;border:2px dashed var(--line);border-radius:12px;touch-action:none}
 .veh-pad canvas{position:absolute;inset:0;width:100%;height:100%}

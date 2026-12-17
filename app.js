@@ -1182,6 +1182,50 @@ function htmlDevoluciones(dev) {
     + dev.map(d => `<li>${esc(d.d)} · <b>${fmtQ(Math.abs(d.q))}</b> · ${esc(d.g)} · ${esc(d.c)}${(d.a || []).length ? ' — ' + d.a.map(x => `${esc(x.nombre || '')} (pedido ${esc(x.p)})`).join(', ') : ''}</li>`).join('')
     + '</ul></div>';
 }
+// Resumen → «Notas en Drive» (17/12/2026; maqueta https://claude.ai/artifact/61LZuD2tg9zyeiMovGeQG2). Por ahora, solo oficina «dev».
+// El PDF lo hace y lo guarda el script de Google «Notas de entrega» (cada 10 minutos); aquí solo se lee lo que apunta en
+// dias/{fecha}/notas/{nº cliente} y, en «_pasada», qué clientes guarda. Si una nota firmada falla o se retrasa, se avisa.
+const NOTAS_DESDE = Date.parse('2026-12-17T00:00:00Z'), NOTA_TARDE = 40 * 60000;
+let notas = {}, unsubNotas = null, notasFecha = null;
+const verNotas = () => esOficina() && esDev();
+function suscribirNotas() {
+  const quiere = verNotas() && fecha ? fecha : null;
+  if (quiere === notasFecha) return;
+  if (unsubNotas) { unsubNotas(); unsubNotas = null; }
+  notas = {}; notasFecha = quiere;
+  if (quiere) unsubNotas = onSnapshot(collection(db, 'dias', quiere, 'notas'), snap => { if (notasFecha !== quiere) return; const m = {}; snap.forEach(x => m[x.id] = x.data()); notas = m; renderNotas(); }, e => console.warn('notas', e));
+  renderNotas();
+}
+function filasNotas() {
+  if (!verNotas() || entFecha !== fecha || notasFecha !== fecha) return [];
+  const cl = String((notas._pasada || {}).clientes || '144'), solo = cl === 'todos' ? null : cl.split(',');
+  return Object.entries(entregas).filter(([n]) => !solo || solo.includes(n)).map(([n, e]) => {
+    const t = notas[n], ult = Math.max(...[e.ts, ...(e.historial || []).map(h => h.ts)].map(x => new Date(x || 0).getTime() || 0)), desh = e.estado === 'deshecha';
+    if (ult < NOTAS_DESDE || (desh && !(t && t.archivo))) return null;
+    const x = { n, cliente: e.cliente || 'Cliente ' + n, archivo: t && t.archivo || '' }, cuando = horaCan(t && t.ts);
+    if (t && t.estado === 'error') return { ...x, o: 0, mal: true, cls: 'mal', est: 'Error', det: `${t.intentos} intento${t.intentos === 1 ? '' : 's'}, el último a las ${cuando}. ${t.error || ''}` };
+    // 5 minutos de margen, por si el reloj del móvil que confirmó va adelantado.
+    if (t && t.ts + 300000 >= ult && (t.estado === 'anulada') === desh) return desh ? { ...x, o: 3, cls: 'gris', est: 'Anulada', det: 'Oficina deshizo la entrega. El PDF firmado se conserva.' }
+      : { ...x, o: 3, cls: 'ok', est: 'Guardada', det: (t.conIges ? 'Con nº de iGes2' : 'Falta el nº de iGes2, se añadirá solo') + ' · ' + cuando };
+    const min = Math.max(0, Math.round((Date.now() - ult) / 60000));
+    return min * 60000 > NOTA_TARDE ? { ...x, o: 1, mal: true, cls: 'mal', est: 'Retrasada', det: 'Lleva más de 40 minutos sin guardarse. Puede que el guardado automático esté parado.' }
+      : { ...x, o: 2, cls: 'pend', est: 'Pendiente', det: `${t && t.archivo ? 'Con cambios' : 'Firmada'} hace ${min} min, se guarda en la próxima pasada` };
+  }).filter(Boolean).sort((a, b) => a.o - b.o || a.cliente.localeCompare(b.cliente));
+}
+function renderNotas() {
+  const card = $('#res-notas-card'), av = $('#res-notas-aviso'); if (!card) return;
+  const fs = dia ? filasNotas() : [], mal = fs.filter(x => x.mal).length, ok = fs.filter(x => x.o === 3).length;
+  card.hidden = !verNotas() || !dia; av.hidden = !mal;
+  $('#t-resumen').classList.toggle('con-aviso', !!mal);
+  if (mal) $('#t-resumen').setAttribute('aria-label', 'Resumen: hay notas sin guardar en Drive'); else $('#t-resumen').removeAttribute('aria-label');
+  av.innerHTML = mal ? `<b>${mal === 1 ? '1 nota firmada no se ha guardado' : mal + ' notas firmadas no se han guardado'} en Drive</b><p>La firma está a salvo en la app. Se vuelve a intentar sola cada 10 minutos.</p>` : '';
+  $('#n-notas').textContent = fs.length ? `${ok} de ${fs.length}` : '';
+  const h = fs.map(x => `<div class="nota-fila"><b>${esc(x.n)} · ${esc(x.cliente)}</b><span class="${x.cls}">${x.est}</span><small>${esc(x.det)}</small>`
+    + (x.archivo ? `<a href="https://drive.google.com/file/d/${encodeURIComponent(x.archivo)}/view" target="_blank" rel="noopener">Abrir en Drive</a>` : '') + '</div>').join('') || '<p class="hint">Este día no hay notas firmadas para guardar.</p>';
+  if ($('#res-notas').innerHTML !== h) $('#res-notas').innerHTML = h;
+}
+setInterval(() => { if (verNotas()) renderNotas(); }, 60000); // «Pendiente» pasa a «Retrasada» sin tocar nada
+
 // Resumen → «Entregas del día».
 function renderEntregasRes() {
   const card = $('#res-ent-card'); if (!card) return;
@@ -1912,7 +1956,7 @@ $('#pedidos').addEventListener('click', async e => {
 
 /* ================= refresco general ================= */
 function refreshAll() {
-  suscribirEntregas();
+  suscribirEntregas(); suscribirNotas(); renderNotas();
   refreshRecogida(); refreshReparto(); renderStats();
   const v = vista();
   if (v === 'resumen') renderResumen(); if (v === 'clientes') renderClientes(); if (v === 'traspasos') renderTraspasos(); if (v === 'oficina') renderOficina();
