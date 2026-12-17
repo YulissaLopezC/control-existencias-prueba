@@ -212,12 +212,18 @@ function notaLinea(l) {
   if (Math.abs(l.q - l.pide) > 0.0001) n.push(l.q === 0 ? `pidió ${fQ(l.pide)}, no se entrega` : `pidió ${fQ(l.pide)}`);
   return n;
 }
+// Números de iGes2 de los pedidos del cliente: el albarán si ya existe; si no, el pedido.
+function lineasIges() {
+  const l = D.iges || [], alb = l.map(x => x.albaran).filter(Boolean), ped = l.filter(x => !x.albaran).map(x => x.pedido).filter(Boolean);
+  return [alb.length && 'Albarán iGes2: ' + alb.join(', '), ped.length && 'Pedido iGes2: ' + ped.join(', ')].filter(Boolean);
+}
 const bultos = () => D.lineas.reduce((s, l) => s + (l.q || 0), 0);
 function papelA4() {
   const filas = D.lineas.map(l => `<tr><td class="q">${ESC(lineaQ(l))}</td><td>${ESC(l.desc)}${notaLinea(l).map(x => `<br><small>(${ESC(x)})</small>`).join('')}</td><td>${ESC(l.ref)}</td></tr>`).join('');
   return `<div class="ent-a4"><div class="ent-emp">${ESC(D.empresa)}</div><h1>Confirmación de entrega</h1>
     <div>Cliente: <b>${ESC(D.cliente)}</b> (Cód. ${ESC(D.n)})</div>
     <div>Pedido${D.pedidos.length > 1 ? 's' : ''}: ${D.pedidos.map(ESC).join(', ')}</div>
+    ${lineasIges().map(t => `<div><b>${ESC(t)}</b></div>`).join('')}
     <div>Día de servicio: <b>${fF(D.fecha)}</b> · Chófer: ${ESC(D.chofer || '—')}</div>
     <table><thead><tr><th>Cant.</th><th>Artículo</th><th>Ref.</th></tr></thead><tbody>${filas}</tbody></table>
     <p style="margin:8px 0 0"><b>Líneas: ${D.lineas.length} · Bultos: ${fQ(bultos())}</b></p>
@@ -231,6 +237,7 @@ function papelTicket(copia) {
   return `<div class="ent-tk">${copia ? `<div class="ent-copia">— ${ESC(copia)} —</div>` : ''}
     <div class="c b">${ESC(D.empresa.toUpperCase())}</div><div class="c">Nota de entrega</div><hr>
     <div class="b">${ESC(D.cliente)}</div><div>Cód. ${ESC(D.n)} · Pedido${D.pedidos.length > 1 ? 's' : ''} ${D.pedidos.map(ESC).join(', ')}</div>
+    ${lineasIges().map(t => `<div class="b">${ESC(t)}</div>`).join('')}
     <div>Servicio: ${fF(D.fecha)}</div><hr>
     ${filas}<hr>
     <div class="b">Líneas: ${D.lineas.length} · Bultos: ${fQ(bultos())}</div>
@@ -522,7 +529,7 @@ function ticketPdf(copia, im) {
   const L = maqueta(58, null, { t: 3, r: 4, b: 5, l: 4 }), P = 9, S = 7.5;
   if (copia) { L.texto(`— ${copia} —`, S, false, 'center'); L.hueco(1.5); }
   L.texto(D.empresa.toUpperCase(), P, true, 'center'); L.texto('Nota de entrega', P, false, 'center'); L.raya();
-  L.texto(D.cliente, P, true); L.texto(`Cód. ${D.n} · Pedido${D.pedidos.length > 1 ? 's' : ''} ${D.pedidos.join(', ')}`, P); L.texto(`Servicio: ${fF(D.fecha)}`, P); L.raya();
+  L.texto(D.cliente, P, true); L.texto(`Cód. ${D.n} · Pedido${D.pedidos.length > 1 ? 's' : ''} ${D.pedidos.join(', ')}`, P); lineasIges().forEach(t => L.texto(t, P, true)); L.texto(`Servicio: ${fF(D.fecha)}`, P); L.raya();
   D.lineas.forEach(l => { L.hueco(1.2); L.fila([{ x: 0, w: 15, partes: [{ t: lineaQ(l), pt: P, b: true }] },
     { x: 16, w: L.w - 16, partes: [{ t: l.desc, pt: P }, ...notaLinea(l).map(x => ({ t: '* ' + x, pt: S })), { t: 'Ref. ' + l.ref, pt: S }] }]); });
   L.raya();
@@ -538,7 +545,7 @@ function a4Pdf(copia, im) {
   if (copia) L.texto(copia, 8.5, false, 'right', '#555');
   L.texto(D.empresa, P, true, 'left', AZUL); L.raya(1, false, AZUL, 0.6); L.hueco(1);
   L.texto('Confirmación de entrega', 15, true); L.hueco(1.5);
-  L.texto(`Cliente: ${D.cliente} (Cód. ${D.n})`, P); L.texto(`Pedido${D.pedidos.length > 1 ? 's' : ''}: ${D.pedidos.join(', ')}`, P);
+  L.texto(`Cliente: ${D.cliente} (Cód. ${D.n})`, P); L.texto(`Pedido${D.pedidos.length > 1 ? 's' : ''}: ${D.pedidos.join(', ')}`, P); lineasIges().forEach(t => L.texto(t, P, true));
   L.texto(`Día de servicio: ${fF(D.fecha)} · Chófer: ${D.chofer || '—'}`, P); L.hueco(3);
   const cols = (a, b, c, bold) => [{ x: 0, w: 30, partes: [a] }, { x: 32, w: L.w - 32 - 34, partes: b }, { x: L.w - 32, w: 32, partes: [c] }];
   L.fila(cols({ t: 'Cant.', pt: P, b: true }, [{ t: 'Artículo', pt: P, b: true }], { t: 'Ref.', pt: P, b: true })); L.raya(1, false, '#999', 0.3);
