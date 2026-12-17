@@ -62,3 +62,4 @@ Nota: GitHub pausa las tareas programadas de un repositorio público si pasan 60
 - `dias/{AAAA-MM-DD}` — productos (proveedor, código, cantidad, descripción, unidad, clientes asignados) y pedidos.
 - `dias/{fecha}/recogida/{producto}` — marca de recogida.
 - `dias/{fecha}/reparto/{producto}` — por pedido: separado, cuánto lleva y pesos EK.
+- `dias/{fecha}/notas/{nº cliente}` — estado de la nota de entrega en Drive (lo escribe solo el script `automatico/notas-entrega.gs`).
