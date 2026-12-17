@@ -10,6 +10,10 @@
 //   y estado, incidencias y dos firmas con el dedo («Firma almacén (recibe)» y «(revisa)»; antes Freiremar
 //   y Viña), guardado en el campo «rec». Al crear el pedido, la casilla «La mercancía ya llegó» permite
 //   registrar la entrada en el mismo momento (queda validado y terminado).
+//   Lotes y caducidad (17/12/2026): cada artículo recibido lleva uno o varios lotes con fecha y cantidad, que
+//   suman lo recibido (campo «lotes»). Obligatorio para validar, salvo «No trae lote» / «No trae fecha».
+//   Albarán en PDF (campo «albPdf»). Las dos cosas se pueden añadir también con el pedido ya terminado:
+//   es lo único que las reglas dejan cambiar entonces, y queda quién y cuándo en «despues».
 // Almacenes propios (lugares donde se guarda la mercancía): TU, AVAS, HGE y EXT (ALMACENES).
 //   Almacén → «Registro de entradas» lista una fila por entrada validada y la imprime con la forma de la hoja.
 // - Salidas (fase 2): elegir almacén (TU = almacén propio) y fecha; los artículos se cargan de la lista
@@ -23,7 +27,7 @@ import { urlFoto, guardarEnCache, verPdf as verPdfVisor } from './visor.js?v=4';
 import { abrirHoja } from './hoja.js?v=2';
 
 const SCRIPT_URL = 'https://script.google.com/macros/s/AKfycbwVvZly3YpUWv5W-vFE8PZT1y0Pf2zZhLpNcDmPLLlMcg0gnNpzDDE_ln-dB0tuGQA/exec';
-const LADO_MAX = 1600, CALIDAD = 0.72, MAX_FOTOS = 10, MAX_PDF = 8 * 1024 * 1024;
+const LADO_MAX = 1600, CALIDAD = 0.72, MAX_FOTOS = 10, MAX_ALB = 5, MAX_PDF = 8 * 1024 * 1024;
 const ALMACEN = 'TU';   // por defecto (y en los pedidos antiguos, que no lo guardaban)
 // Almacenes propios: siglas (lo que se guarda) y nombre (lo que se ve).
 const ALMACENES = [['TU', 'TU · Propio'], ['AVAS', 'AVA Selección'], ['HGE', 'HGE Logística'], ['EXT', 'Extra']];
@@ -36,9 +40,11 @@ const ZONA = 'Atlantic/Canary';
 let ctx = null;                  // de app.js: firma(), toast(t), hoy(), fechas(), productosDe(fecha)
 let peds = {}, unsub = null, err = false;
 let pant = 'menu', sel = null, abiertos = new Set();
-const nuevoVacio = () => ({ prov: '', num: '', fecha: '', modo: 'pegar', texto: '', prev: null, manual: [], md: '', mq: '', mu: 'uds', pdf: null, error: '', enviando: false, alm: ALMACEN, llego: false });
+const nuevoVacio = () => ({ prov: '', num: '', fecha: '', modo: 'pegar', texto: '', prev: null, manual: [], md: '', mq: '', mu: 'uds', pdf: null, error: '', enviando: false, alm: ALMACEN, llego: false, lot: {}, albs: [] });
 let nv = nuevoVacio();
 let fichaErr = '', subiendo = false, borrar = false, guardarT = null, guardarRT = null;
+let lotLocal = {}, lotT = {};                           // lotes que se están escribiendo (ver «lotes y caducidad»)
+let lotMal = false, lotEdit = false, quitarAlb = null;  // marcar campos vacíos · corregir en un terminado · PDF por confirmar
 let regMes = '', regProv = '';   // filtros del Registro de entradas
 let el = null;
 
@@ -84,7 +90,7 @@ function suscribir() {
 }
 export function reiniciarAlmacen() {
   if (unsub) { unsub(); unsub = null; }
-  peds = {}; err = false; pant = 'menu'; sel = null; abiertos = new Set(); limpiarNuevo(); fichaErr = ''; borrar = false; recLocal = {};
+  peds = {}; err = false; pant = 'menu'; sel = null; abiertos = new Set(); limpiarNuevo(); fichaErr = ''; borrar = false; recLocal = {}; cerrarLotes(); lotLocal = {};
   if (unsubS) { unsubS(); unsubS = null; }
   sals = {}; errS = false; sSel = null; sIdx = null; sErr = ''; sConf = false; sBorrar = false; sMano = { d: '', q: '' }; sF = null;
 }
@@ -173,9 +179,11 @@ function pNuevo() {
     </div>
     <div class="card veh-form">
       <label class="alm-llego"><input type="checkbox" id="alm-llego" ${N.llego ? 'checked' : ''}> <span>La mercancía ya llegó: registrar la entrada ahora</span></label>
-      <p class="hint" style="margin:0">${N.llego ? 'Se crea el pedido ya recibido y validado (todos los artículos como recibidos completos). Si algún artículo llegó con diferencias, quita la casilla y haz la recepción desde la ficha.' : 'Sin marcar, el pedido queda pendiente y la recepción se hace después desde la ficha.'}</p>
+      <p class="hint" style="margin:0">${N.llego ? 'Se crea el pedido ya recibido y validado (todos los artículos como recibidos completos). Si algún artículo llegó con diferencias, quita la casilla y haz la recepción desde la ficha. También se piden el lote y la fecha de caducidad.' : 'Sin marcar, el pedido queda pendiente y la recepción se hace después desde la ficha.'}</p>
     </div>
-    ${N.llego ? cardDatosRec(pedNuevo) + cardControlRec(pedNuevo) : ''}
+    ${N.llego ? `${cardDatosRec(pedNuevo)}${bloqueAlb(pedNuevo)}${artsNuevo().length ? `<span class="veh-sec" style="margin-top:4px">Lotes y caducidad de cada artículo</span>
+      <ul class="alm-lista">${artsNuevo().map((a, i) => `<li class="alm-it"><b>${esc(a.d)}</b><div class="alm-q"><span>Recibida <b>${fmtQ(a.q)}</b> ${esc(a.u)}</span></div>${bloqueLotes(pedNuevo, i, true)}</li>`).join('')}</ul>`
+      : '<p class="hint">Cuando añadas los artículos, aquí se piden el lote y la fecha de caducidad de cada uno.</p>'}${cardControlRec(pedNuevo)}` : ''}
     ${MODO !== 'real' ? '<p class="hint">Modo prueba: el PDF y las fotos no se suben a Drive; solo se guarda el pedido.</p>' : ''}
     <p class="veh-err" ${N.error ? '' : 'hidden'}>${esc(N.error)}</p>
     <button type="button" class="btn veh-verde alm-ancho" data-alm-crear ${N.enviando ? 'disabled' : ''}>${N.enviando ? 'Creando…' : N.llego ? '✓ Crear y validar entrada' : '✓ Crear pedido'}</button>`;
@@ -184,6 +192,7 @@ function pNuevo() {
 function pFicha(p) {
   const t = terminado(p), arts = p.arts || [], ch = p.check || [];
   const fotos = (p.fotos || []);
+  const editaLot = !t || lotEdit || faltanLotes(p);
   const items = arts.map((a, i) => {
     const c = ch[i] || {}, r = c.r ?? a.q, e = c.e || '';
     return `<li class="alm-it">
@@ -192,6 +201,7 @@ function pFicha(p) {
         <label>Recibida <input class="field alm-rec" data-alm-rec="${i}" inputmode="decimal" value="${esc(String(r).replace('.', ','))}" ${t ? 'disabled' : ''} aria-label="Cantidad recibida de ${esc(a.d)}"></label></div>
       <div class="veh-seg${e ? ' elegido' : ''}">${[['Correcto', 'bien'], ['No correcto', 'mal']].map(([v, tono]) => `<button type="button" class="${e === v ? 'on ' + tono : ''}" aria-pressed="${e === v}" data-alm-est="${i}" data-v="${v}" ${t ? 'disabled' : ''}>${e === v ? '✓ ' : ''}${v}</button>`).join('')}</div>
       ${e === 'No correcto' ? `<label class="alm-inc"><span>⚠ Incidencia</span><input class="field" data-alm-inc="${i}" value="${esc(c.inc || '')}" placeholder="Faltan, sobran, rotos, caducidad corta…" maxlength="200" ${t ? 'disabled' : ''}></label>` : ''}
+      ${bloqueLotes(p, i, editaLot)}
     </li>`;
   }).join('');
   const hechas = ch.filter(x => x && x.e).length;
@@ -201,12 +211,15 @@ function pFicha(p) {
     <div class="veh-dos alm-acc"><button type="button" class="btn ghost" data-alm-verpdf>📄 Ver PDF</button>
       ${t ? '<button type="button" class="btn ghost" disabled>📷 Hacer foto</button>' : `<label class="btn ghost alm-foto-btn">${subiendo ? 'Subiendo…' : `📷 Hacer foto${fotos.length ? ` (${fotos.length})` : ''}`}<input type="file" accept="image/*" capture="environment" id="alm-foto" hidden ${subiendo ? 'disabled' : ''}></label>`}</div>
     ${fotos.length ? `<div class="veh-miniaturas veh-fotos alm-fotos">${fotos.map((f, i) => `<button type="button" class="veh-mini-foto" data-foto="${esc(f.id)}" data-foto-tit="Recepción ${i + 1} · ${esc(p.num)}" data-mini="${esc(f.id)}"><span>Recepción ${i + 1}</span></button>`).join('')}</div>` : ''}
+    ${bloqueAlb(p)}
     ${cardDatosRec(p)}
     <span class="veh-sec" style="margin-top:12px">Checklist de recepción · ${hechas} de ${arts.length}</span>
     <ul class="alm-lista">${items}</ul>
     ${cardControlRec(p)}
     <p class="veh-err" ${fichaErr ? '' : 'hidden'}>${esc(fichaErr)}</p>
-    ${t ? `<div class="card alm-ok"><b>✓ Terminado</b><span>Validado por ${esc(p.validado && p.validado.nombre || '')} · ${esc(cuando(p.validado && p.validado.ts))}</span></div>
+    ${t ? `<div class="card alm-ok"><b>✓ Terminado</b><span>Validado por ${esc(p.validado && p.validado.nombre || '')} · ${esc(cuando(p.validado && p.validado.ts))}</span>${p.despues ? `<span>${esc(txtDespues(p))}</span>` : ''}</div>
+      ${!arts.some((a, i) => recibida(p, i) > 0) ? '' : editaLot ? `<button type="button" class="btn veh-verde alm-ancho" data-alm-lot-guardar ${lotGuardando ? 'disabled' : ''}>${lotGuardando ? 'Guardando…' : '✓ Guardar lotes y fechas'}</button>${lotEdit ? '<button type="button" class="btn ghost alm-ancho" data-alm-lot-cancelar>Cancelar</button>' : ''}`
+        : '<button type="button" class="btn ghost alm-ancho" data-alm-lot-corregir>✏️ Corregir lotes y fechas</button>'}
       <button type="button" class="btn veh-verde alm-ancho" data-alm-informe>📄 Ver informe de entrada</button>`
       : `<button type="button" class="btn veh-verde alm-ancho" data-alm-validar>✓ Validar como realizado</button>
          ${ofi() ? `<button type="button" class="alm-borrar" data-alm-borrar>${borrar ? '¿Seguro? Toca otra vez para eliminar el pedido' : 'Eliminar pedido'}</button>` : ''}`}`;
@@ -271,8 +284,9 @@ async function crearPedido() {
   const id = idDe(prov, num);
   N.error = !prov ? 'Escribe el proveedor.' : !num ? 'Escribe el número de pedido.' : peds[id] ? `El pedido ${num} de ${prov} ya existe.`
     : !artsNuevo().length ? (N.modo === 'pegar' ? 'Pega la lista y pulsa «Revisar lista».' : 'Añade al menos un artículo.') : '';
-  if (!N.error && N.llego) N.error = errorRec(recDe(pedNuevo));
-  if (N.error) { pintar(); return; }
+  lotMal = false;
+  if (!N.error && N.llego) { const el_ = errorLotes(pedNuevo); lotMal = !!el_; N.error = el_ || errorRec(recDe(pedNuevo)); }
+  if (N.error) { pintar(); irAlLote(); return; }
   N.enviando = true; pintar();
   try {
     let pdf = null;
@@ -281,9 +295,16 @@ async function crearPedido() {
     const datos = { prov, num, fecha: N.fecha || ctx.hoy(), almacen: SIGLAS_PROPIAS.includes(N.alm) ? N.alm : ALMACEN, arts, pdf, estado: 'abierto', check: [], fotos: [], alta: f };
     // «La mercancía ya llegó»: se crea ya validado, con todos los artículos recibidos completos.
     if (N.llego) Object.assign(datos, { check: arts.map(a => ({ r: a.q, e: 'Correcto', inc: '' })), rec: recLimpio(recDe(pedNuevo)), estado: 'terminado', validado: f });
+    if (N.llego) {
+      datos.lotes = lotesLimpios(pedNuevo); datos.albPdf = [];
+      if (MODO === 'real') for (const x of N.albs) {
+        if (!x.sub) { const [a] = await subir({ prov, num }, 'Recepcion', [x.blob]); guardarEnCache(a.id, x.url); x.sub = { id: a.id, nombre: x.nombre, por: f.nombre, ts: f.ts }; }
+        datos.albPdf.push(x.sub);
+      }
+    }
     await setDoc(doc(db, 'almacen_pedidos', id), datos);
     const llego = N.llego;
-    limpiarNuevo(); abiertos.add(prov); sel = id; pant = 'ped'; fichaErr = ''; pintar(); scrollTo(0, 0); ctx.toast(llego ? `Pedido ${num} creado y entrada validada` : `Pedido ${num} creado`);
+    limpiarNuevo(); abiertos.add(prov); sel = id; pant = 'ped'; fichaErr = ''; cerrarLotes(); pintar(); scrollTo(0, 0); ctx.toast(llego ? `Pedido ${num} creado y entrada validada` : `Pedido ${num} creado`);
   } catch (e) { console.error(e); nv.error = msgError(e); }
   finally { nv.enviando = false; if (pant === 'nuevo') pintar(); }
 }
@@ -303,17 +324,173 @@ function checkDe(p) {
 async function validar(p) {
   const ch = checkDe(p), arts = p.arts || [];
   const sin = ch.findIndex(c => !c.e), sinInc = ch.findIndex(c => c.e === 'No correcto' && !String(c.inc || '').trim());
-  const R = recDe(p);
-  fichaErr = sin >= 0 ? `Marca Correcto o No correcto en «${arts[sin].d}».` : sinInc >= 0 ? `Describe la incidencia de «${arts[sinInc].d}».` : errorRec(R);
-  if (fichaErr) { pintar(); return; }
-  clearTimeout(guardarT); clearTimeout(guardarRT);
+  const R = recDe(p), eLot = sin < 0 && sinInc < 0 ? errorLotes(p) : '';
+  lotMal = !!eLot;
+  fichaErr = sin >= 0 ? `Marca Correcto o No correcto en «${arts[sin].d}».` : sinInc >= 0 ? `Describe la incidencia de «${arts[sinInc].d}».` : eLot || errorRec(R);
+  if (fichaErr) { pintar(); irAlLote(); return; }
+  clearTimeout(guardarT); clearTimeout(guardarRT); clearTimeout(lotT[p.id]);
   const rec = recLimpio(R);
-  const cambios = { check: ch.map(c => ({ r: Number(c.r), e: c.e, inc: c.e === 'No correcto' ? String(c.inc || '').trim() : '' })), rec, estado: 'terminado', validado: ctx.firma() };
+  const cambios = { check: ch.map(c => ({ r: Number(c.r), e: c.e, inc: c.e === 'No correcto' ? String(c.inc || '').trim() : '' })), rec, lotes: lotesLimpios(p), estado: 'terminado', validado: ctx.firma() };
   try {
     await setDoc(doc(db, 'almacen_pedidos', p.id), cambios, { merge: true });
-    delete recLocal[p.id];
+    delete recLocal[p.id]; delete lotLocal[p.id]; cerrarLotes();
     ctx.toast('Recepción validada'); abrirInforme({ ...p, ...cambios });
   } catch (e) { console.error(e); fichaErr = msgError(e); pintar(); }
+}
+
+/* ================= lotes y caducidad ================= */
+// p.lotes: [{ r, x: [{ lote, fe: 'AAAA-MM-DD', q, nl, nf }] }], uno por artículo y en el mismo orden que p.arts.
+//   r: cantidad recibida con la que se repartió (si cambia y hay un solo lote, el lote la sigue).
+//   nl / nf: «No trae lote» / «No trae fecha».
+// Lo que se escribe va a lotLocal (o a nv.lot en «Nuevo pedido») hasta que queda guardado, para que una
+// actualización de la base no lo pise. En un pedido terminado solo se guarda con «Guardar lotes y fechas».
+let lotGuardando = false;
+const artsDe = p => p.id === NUEVO_ID ? artsNuevo() : p.arts || [];
+const recibida = (p, i) => { const a = artsDe(p)[i]; return Number(p.id === NUEVO_ID ? a.q : ((p.check || [])[i] || {}).r ?? a.q) || 0; };
+const loteVacio = q => ({ lote: '', fe: '', q: q > 0 ? q : '', nl: false, nf: false });
+const qLote = x => { const n = typeof x.q === 'number' ? x.q : numero(x.q);   // 2.5 (número) no es «2.5» escrito: numero() quita los puntos de miles
+  return String(x.q ?? '').trim() && n > 0 ? n : 0; };
+const redondo = n => Math.round(n * 1000) / 1000;
+const txtQ = q => String(q ?? '').replace('.', ',');
+function ajustarLote(L, r) {
+  if (!L.x.length && r > 0) L.x.push(loteVacio(r));
+  else if (L.x.length === 1 && r > 0 && L.r !== r) L.x[0].q = r;
+  L.r = r; return L;
+}
+function lotesDe(p) {
+  if (p.id === NUEVO_ID) {   // por artículo y no por posición: la lista todavía puede cambiar
+    const veces = {};
+    return artsDe(p).map((a, i) => { let k = `${a.c || ''}|${a.d}`; veces[k] = (veces[k] || 0) + 1; k += `|${veces[k]}`; return ajustarLote(nv.lot[k] = nv.lot[k] || { r: a.q, x: [] }, recibida(p, i)); });
+  }
+  const base = lotLocal[p.id] || p.lotes || [];
+  return artsDe(p).map((_, i) => { const L = base[i] || { x: [] }; return ajustarLote(lotLocal[p.id] ? L : { r: L.r, x: (L.x || []).map(x => ({ ...x })) }, recibida(p, i)); });
+}
+function editarLotes(p) { const L = lotesDe(p); if (p.id !== NUEVO_ID) lotLocal[p.id] = L; return L; }
+const lotesLimpios = p => lotesDe(p).map((L, i) => ({ r: recibida(p, i), x: recibida(p, i) > 0 ? L.x.map(x => ({ lote: x.nl ? '' : String(x.lote || '').trim(), fe: x.nf ? '' : x.fe || '', q: qLote(x), nl: !!x.nl, nf: !!x.nf })) : [] }));
+// Pedido abierto: se guarda solo, con una pequeña espera.
+function guardarLotes(p) {
+  if (p.id === NUEVO_ID || terminado(p)) return;
+  const id = p.id; clearTimeout(lotT[id]);
+  const yo = lotT[id] = setTimeout(() => {
+    const q = peds[id]; if (!q || terminado(q) || !lotLocal[id]) return;
+    setDoc(doc(db, 'almacen_pedidos', id), { lotes: lotesLimpios(q) }, { merge: true })
+      .then(() => { if (lotT[id] === yo) delete lotLocal[id]; })
+      .catch(e => { console.error(e); fichaErr = msgError(e); pintar(); });
+  }, 500);
+}
+const faltaLote = x => !x.nl && !String(x.lote || '').trim(), faltaFe = x => !x.nf && !(x.fe >= '2020' && x.fe < '2100');
+const sumaLotes = (L, r, u) => {
+  const s = redondo(L.x.reduce((t, x) => t + qLote(x), 0)), d = redondo(r - s);
+  return { d, t: d === 0 ? `✓ ${fmtQ(s)} de ${fmtQ(r)} ${u} repartidas` : d > 0 ? `Faltan ${fmtQ(d)} ${u} por poner en un lote` : `Hay ${fmtQ(-d)} ${u} de más en los lotes` };
+};
+function errorLotes(p) {
+  const arts = artsDe(p), todos = lotesDe(p);
+  for (let i = 0; i < arts.length; i++) {
+    const r = recibida(p, i), L = todos[i]; if (!(r > 0)) continue;
+    for (let j = 0; j < L.x.length; j++) {
+      const x = L.x[j], q = faltaLote(x) ? 'Falta el lote (o marca «No trae lote»)' : !x.nf && x.fe && faltaFe(x) ? 'Revisa el año de la fecha de caducidad' : faltaFe(x) ? 'Falta la fecha de caducidad (o marca «No trae fecha»)' : !qLote(x) ? 'Falta la cantidad' : '';
+      if (q) return `${q} en «${arts[i].d}»${L.x.length > 1 ? `, línea ${j + 1}` : ''}.`;
+    }
+    const s = sumaLotes(L, r, arts[i].u); if (s.d !== 0) return `${s.t} en «${arts[i].d}».`;
+  }
+  return '';
+}
+// Terminado sin los lotes completos (p. ej. los validados antes del 17/12/2026): mira lo guardado, no lo que se escribe.
+const faltanLotes = p => artsDe(p).some((_, i) => recibida(p, i) > 0 && !(((p.lotes || [])[i] || {}).x || []).length);
+function cerrarLotes() { lotMal = false; lotEdit = false; quitarAlb = null; if (sel && terminado(peds[sel])) delete lotLocal[sel]; }
+function irAlLote() { const m = lotMal && el && el.querySelector('.alm-mal'); if (m) { m.scrollIntoView({ block: 'center' }); m.focus({ preventScroll: true }); } }
+const txtLote = x => x.nl ? 'Sin lote' : `Lote ${x.lote}`, txtFe = x => x.nf ? 'Sin fecha' : `Cad. ${fmtFecha(x.fe)}`;
+const txtDespues = p => `Lotes o albarán añadidos después por ${p.despues.nombre || ''} · ${cuando(p.despues.ts)}`;
+function bloqueLotes(p, i, edita) {
+  const a = artsDe(p)[i], r = recibida(p, i), L = lotesDe(p)[i];
+  if (!(r > 0)) return '<div class="alm-lotes"><p class="hint" style="margin:0">Recibida 0: no se pide lote ni fecha.</p></div>';
+  if (!edita) return `<div class="alm-lotes"><b>Lotes y caducidad</b><ul class="alm-arts alm-lot-l">${L.x.map(x => `<li><b>${esc(txtLote(x))}</b><span>${esc(txtFe(x))}</span><span>${fmtQ(x.q)} ${esc(a.u)}</span></li>`).join('')}</ul></div>`;
+  const s = sumaLotes(L, r, a.u), mal = m => lotMal && m ? ' alm-mal' : '', D = j => `data-lot-i="${i}" data-lot-j="${j}"`;
+  return `<div class="alm-lotes"><span class="veh-lb">Lotes y caducidad ${req('Obligatorio')}</span>
+    ${L.x.map((x, j) => `<div class="alm-lote">
+      <label><span>Lote</span><input class="field${mal(faltaLote(x))}" ${D(j)} data-lot-k="lote" value="${esc(x.lote)}" maxlength="40" autocomplete="off" placeholder="${x.nl ? 'No trae' : 'Ej. J2611'}" ${x.nl ? 'disabled' : ''}></label>
+      <label><span>Cantidad</span><input class="field${mal(!qLote(x))}" ${D(j)} data-lot-k="q" value="${esc(txtQ(x.q))}" inputmode="decimal" maxlength="10" autocomplete="off"></label>
+      <label><span>Fecha de caducidad</span><input type="date" class="field${mal(faltaFe(x))}" ${D(j)} data-lot-k="fe" value="${esc(x.fe)}" ${x.nf ? 'disabled' : ''}></label>
+      ${L.x.length > 1 ? `<button type="button" class="alm-lot-x" data-alm-lot-quitar="${i},${j}" aria-label="Quitar la línea ${j + 1}">Quitar</button>` : ''}
+      <div class="alm-lot-no">${[['nl', 'No trae lote'], ['nf', 'No trae fecha']].map(([k, t]) => `<label><input type="checkbox" id="alm-${k}-${i}-${j}" ${D(j)} data-lot-no="${k}" ${x[k] ? 'checked' : ''}> ${t}</label>`).join('')}</div></div>`).join('')}
+    <button type="button" class="alm-lot-mas" data-alm-lot-mas="${i}">＋ Añadir otro lote o fecha</button>
+    <p class="alm-lot-s${s.d === 0 ? ' ok' : ''}" data-lot-suma="${i}">${esc(s.t)}</p></div>`;
+}
+async function guardarLotesTerminado(p) {
+  if (lotGuardando) return;
+  fichaErr = errorLotes(p); lotMal = !!fichaErr;
+  if (fichaErr) { pintar(); irAlLote(); return; }
+  lotGuardando = true; const lotes = lotesLimpios(p); pintar();
+  try { await setDoc(doc(db, 'almacen_pedidos', p.id), { lotes, despues: ctx.firma() }, { merge: true }); delete lotLocal[p.id]; lotEdit = false; ctx.toast('Lotes guardados'); }
+  catch (e) { console.error(e); fichaErr = msgError(e); }
+  finally { lotGuardando = false; pintar(); }
+}
+
+/* ================= albarán en PDF ================= */
+// p.albPdf: [{ id (Drive), nombre, por, ts }]. En «Nuevo pedido», nv.albs: se suben al crear.
+const albsDe = p => p.id === NUEVO_ID ? nv.albs : p.albPdf || [];
+function bloqueAlb(p) {
+  const l = albsDe(p), lleno = l.length >= MAX_ALB;
+  return `<div class="card veh-form alm-rec-card"><span class="veh-lb">Albarán en PDF <small style="font-weight:400">(opcional)</small></span>
+    ${l.map((f, i) => `<div class="alm-pdf"><span>📄 ${esc(f.nombre)}</span><button type="button" class="veh-mini" data-alm-alb-ver="${i}">Ver</button><button type="button" class="veh-mini" data-alm-alb-quitar="${i}" ${quitarAlb === i ? 'style="color:var(--bad)"' : ''} aria-label="Quitar ${esc(f.nombre)}">${quitarAlb === i ? '¿Quitar?' : '✕'}</button></div>`).join('')}
+    ${lleno ? '' : `<label class="veh-camara">${subiendo ? 'Subiendo…' : `📎 ${l.length ? 'Adjuntar otro PDF' : 'Adjuntar albarán en PDF'}`}<input type="file" accept="application/pdf,.pdf" id="alm-alb" hidden ${subiendo ? 'disabled' : ''}></label>`}
+    <p class="hint" style="margin:0">Si llegó por WhatsApp o correo, guárdalo antes en el teléfono. Máximo 8 MB.</p></div>`;
+}
+async function adjuntarAlb(file) {
+  const p = pedRec() || peds[sel], nuevo = pant === 'nuevo'; if (!p || subiendo) return;
+  const fallo = t => { if (nuevo) nv.error = t; else fichaErr = t; };
+  fallo(!/pdf$/i.test(file.type) && !/\.pdf$/i.test(file.name) ? 'Ese archivo no es un PDF.' : file.size > MAX_PDF ? 'El PDF es demasiado grande (máx. 8 MB).'
+    : !nuevo && MODO !== 'real' ? 'Modo prueba: los PDF no se suben a Drive.' : '');
+  if (nuevo ? nv.error : fichaErr) { pintar(); return; }
+  const blob = new Blob([file], { type: 'application/pdf' }), url = URL.createObjectURL(blob), nombre = String(file.name || 'Albarán.pdf').slice(0, 120);
+  if (nuevo) { const id = `local-${Date.now()}`; guardarEnCache(id, url); nv.albs.push({ id, blob, url, nombre }); pintar(); return; }
+  subiendo = true; pintar();
+  try {
+    const [a] = await subir(p, 'Recepcion', [blob]); guardarEnCache(a.id, url);
+    const f = ctx.firma(), q = peds[p.id] || p;
+    await setDoc(doc(db, 'almacen_pedidos', p.id), { albPdf: [...(q.albPdf || []), { id: a.id, nombre, por: f.nombre, ts: f.ts }], ...(terminado(q) ? { despues: f } : {}) }, { merge: true });
+    ctx.toast('Albarán guardado');
+  } catch (e) { console.error(e); fichaErr = msgError(e); }
+  finally { subiendo = false; pintar(); }
+}
+// Se quita de la ficha; el archivo sigue en Drive.
+function quitarAlbaran(p, i) {
+  if (quitarAlb !== i) { quitarAlb = i; pintar(); return; }
+  quitarAlb = null;
+  if (p.id === NUEVO_ID) { nv.albs.splice(i, 1); pintar(); return; }
+  setDoc(doc(db, 'almacen_pedidos', p.id), { albPdf: albsDe(p).filter((_, j) => j !== i), ...(terminado(p) ? { despues: ctx.firma() } : {}) }, { merge: true })
+    .catch(e => { console.error(e); fichaErr = msgError(e); }).finally(pintar);
+  pintar();
+}
+function clicLotes(d) {
+  const p = pedRec() || (pant === 'ped' ? peds[sel] : null); if (!p) return false;
+  if (d.almAlbVer) { const f = albsDe(p)[Number(d.almAlbVer)]; if (f) verPdfVisor(f.id, f.nombre); return true; }
+  if (d.almAlbQuitar) { quitarAlbaran(p, Number(d.almAlbQuitar)); return true; }
+  if ('almLotGuardar' in d) { guardarLotesTerminado(p); return true; }
+  if ('almLotCorregir' in d) { lotEdit = true; fichaErr = ''; pintar(); return true; }
+  if ('almLotCancelar' in d) { cerrarLotes(); fichaErr = ''; pintar(); return true; }
+  if (d.almLotMas) {
+    const i = Number(d.almLotMas), L = editarLotes(p)[i], s = sumaLotes(L, recibida(p, i), ''); L.x.push(loteVacio(s.d));
+    lotMal = false; fichaErr = ''; nv.error = ''; pintar(); guardarLotes(p);
+    const c = el.querySelector(`[data-lot-i="${i}"][data-lot-j="${L.x.length - 1}"][data-lot-k="lote"]`); if (c) c.focus(); return true;
+  }
+  if (d.almLotQuitar) { const [i, j] = d.almLotQuitar.split(',').map(Number); editarLotes(p)[i].x.splice(j, 1); fichaErr = ''; nv.error = ''; pintar(); guardarLotes(p); return true; }
+  return false;
+}
+function escribirLote(t) {
+  const d = t.dataset, p = pedRec() || peds[sel]; if (!p) return;
+  const i = Number(d.lotI), L = editarLotes(p)[i], x = L && L.x[Number(d.lotJ)]; if (!x) return;
+  x[d.lotK] = t.value; t.classList.remove('alm-mal');
+  const s = sumaLotes(L, recibida(p, i), artsDe(p)[i].u), c = el && el.querySelector(`[data-lot-suma="${i}"]`);
+  if (c) { c.textContent = s.t; c.classList.toggle('ok', s.d === 0); }
+  guardarLotes(p);
+}
+function marcarNoTrae(t) {
+  const d = t.dataset, p = pedRec() || peds[sel]; if (!p) return;
+  const x = (editarLotes(p)[Number(d.lotI)] || { x: [] }).x[Number(d.lotJ)]; if (!x) return;
+  x[d.lotNo] = t.checked; if (t.checked) x[d.lotNo === 'nl' ? 'lote' : 'fe'] = '';
+  fichaErr = ''; nv.error = ''; pintar(); guardarLotes(p);
+  const c = document.getElementById(t.id); if (c) c.focus({ preventScroll: true });
 }
 
 /* ================= registro de entrada (hoja «Registro de entrada mercancía») ================= */
@@ -488,6 +665,10 @@ async function htmlInforme(p) {
     <table class="vp-check"><tr><th>Artículo</th><td><b>Pedida</b></td><td><b>Recibida</b></td><td><b>Estado</b></td></tr>
       ${(p.arts || []).map((a, i) => { const c = ch[i] || {}; const mal = c.e === 'No correcto';
         return `<tr><th>${esc(a.d)}</th><td>${fmtQ(a.q)} ${esc(a.u)}</td><td>${fmtQ(c.r ?? a.q)}</td><td style="color:${mal ? '#b3261e' : '#1e7b4f'}">${esc(c.e || '—')}${mal && c.inc ? ' · ' + esc(c.inc) : ''}</td></tr>`; }).join('')}</table>
+    ${(p.lotes || []).some(L => L && (L.x || []).length) ? `<h2>Lotes y caducidad</h2><table class="vp-check"><tr><th>Artículo</th><td><b>Lote</b></td><td><b>Caducidad</b></td><td><b>Cantidad</b></td></tr>
+      ${(p.arts || []).map((a, i) => (((p.lotes[i] || {}).x) || []).map((x, j) => `<tr><th>${j ? '' : esc(a.d)}</th><td>${x.nl ? 'Sin lote' : esc(x.lote)}</td><td>${x.nf ? 'Sin fecha' : esc(fmtFecha(x.fe))}</td><td>${fmtQ(x.q)} ${esc(a.u)}</td></tr>`).join('')).join('')}</table>` : ''}
+    ${(p.albPdf || []).length ? `<p>Albarán en PDF (se abre desde la app): ${p.albPdf.map(f => esc(f.nombre)).join(', ')}</p>` : ''}
+    ${p.despues ? `<p>${esc(txtDespues(p))}</p>` : ''}
     ${docs.length ? `<h2>Documentos e imágenes</h2><div class="vp-fotos">${docs.map(([t], i) => urls[i] ? `<figure><img src="${urls[i]}" alt=""><figcaption>${esc(t)}</figcaption></figure>` : `<figure class="vp-sin"><figcaption>${esc(t)} (no se pudo cargar)</figcaption></figure>`).join('')}</div>` : ''}
     ${p.pdf && p.pdf.mime === 'application/pdf' ? '<p>Se adjuntó el PDF del pedido original (se abre desde «Ver PDF» en la app).</p>' : ''}
     ${p.rec && (p.rec.f1 || p.rec.f2) ? `<div class="vp-firmas vp-firmas-img">${[[p.rec.f1, `${nomFirma(p.rec, 1)}: ${p.rec.n1 || ''}`], [p.rec.f2, `${nomFirma(p.rec, 2)}: ${p.rec.n2 || ''}`]].map(([img, t]) => `<div>${img ? `<img src="${esc(img)}" alt="">` : ''}<span>${esc(t)}</span></div>`).join('')}</div>` : ''}
@@ -507,9 +688,12 @@ function clic(e) {
   const rp = e.target.closest('[data-alm-regprov],[data-alm-regprov-x]');
   if (rp && el && el.contains(rp)) { elegirRegProv('almRegprovX' in rp.dataset ? '' : rp.dataset.almRegprov); return; }
   const sg = el && el.querySelector('#alm-reg-sug'); if (sg && !sg.hidden && !sg.parentElement.contains(e.target)) sg.hidden = true;
-  const t = e.target.closest('[data-alm-ir],[data-alm-prov],[data-alm-ped],[data-alm-modo],[data-alm-revisar],[data-alm-add-art],[data-alm-quitar-art],[data-alm-quitar-pdf],[data-alm-crear],[data-alm-est],[data-alm-validar],[data-alm-informe],[data-alm-verpdf],[data-alm-borrar],[data-alm-etq],[data-alm-firma-borrar],[data-alm-reg-imp],[data-alm-signo]');
+  const t = e.target.closest('[data-alm-ir],[data-alm-prov],[data-alm-ped],[data-alm-modo],[data-alm-revisar],[data-alm-add-art],[data-alm-quitar-art],[data-alm-quitar-pdf],[data-alm-crear],[data-alm-est],[data-alm-validar],[data-alm-informe],[data-alm-verpdf],[data-alm-borrar],[data-alm-etq],[data-alm-firma-borrar],[data-alm-reg-imp],[data-alm-signo],[data-alm-lot-mas],[data-alm-lot-quitar],[data-alm-lot-guardar],[data-alm-lot-corregir],[data-alm-lot-cancelar],[data-alm-alb-ver],[data-alm-alb-quitar]');
   if (!t || !el || !el.contains(t)) return;
   const d = t.dataset, p = peds[sel];
+  if (!d.almAlbQuitar) quitarAlb = null;
+  if (d.almIr || d.almPed) cerrarLotes();
+  if (clicLotes(d)) return;
   if (d.almIr) { if (pant === 'nuevo' && d.almIr !== 'nuevo') limpiarNuevo(); if (d.almIr === 'nuevo') { limpiarNuevo(); nv.fecha = ctx.hoy(); } pant = d.almIr; fichaErr = ''; borrar = false; pintar(); scrollTo(0, 0); return; }
   if (d.almProv) { const k = d.almProv; abiertos.has(k) ? abiertos.delete(k) : abiertos.add(k); pintar(); return; }
   if (d.almPed) { sel = d.almPed; pant = 'ped'; fichaErr = ''; borrar = false; pintar(); scrollTo(0, 0); return; }
@@ -561,6 +745,7 @@ function escribir(e) {
   else if (id === 'alm-mu') nv.mu = e.target.value;
   else if (id === 'alm-reg-mes') { regMes = e.target.value; pintar(); }
   else if (id === 'alm-reg-provq') sugerirRegProv(e.target);
+  else if (d.lotK) escribirLote(e.target);
   else if (d.almRecK !== undefined) {
     const p = pedRec(); if (!p || terminado(p)) return; recDe(p)[d.almRecK] = e.target.value; guardarRec(p);
     if (d.almRecK === 'temp') { const b = el && el.querySelector('[data-alm-signo]'); if (b) b.classList.toggle('neg', e.target.value.trim().startsWith('-')); }
@@ -583,6 +768,8 @@ async function cambiar(e) {
     if (dif !== 0) { ch[i].e = 'No correcto'; ch[i].inc = sugerirInc(p, i); } else if (ch[i].e === 'No correcto' && /^(Faltan|Sobran) /.test(ch[i].inc || '')) { ch[i].e = 'Correcto'; ch[i].inc = ''; }
     pintar(); guardarCheck(p); return;
   }
+  if (d.lotNo) { marcarNoTrae(e.target); return; }
+  if (id === 'alm-alb') { const f = e.target.files && e.target.files[0]; if (f) adjuntarAlb(f); return; }
   if (id === 'alm-alm') { nv.alm = e.target.value; return; }
   if (id === 'alm-llego') { nv.llego = e.target.checked; nv.error = ''; pintar(); return; }
   if (id === 'alm-pdf' || id === 'alm-pdf-foto') {
