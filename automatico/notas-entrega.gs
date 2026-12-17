@@ -9,7 +9,7 @@
  *  - No espera al albarán. Si oficina deshace la entrega, el PDF firmado no se borra: se llama «…_ANULADA.pdf».
  *  - Si falla, queda en «error» y se vuelve a intentar en la siguiente pasada.
  * Solo LEE las entregas y los números de iGes2. Lo único que escribe en Firestore es dias/{fecha}/notas/{nº cliente}:
- *   { estado: 'guardada'|'anulada'|'error', archivo, huella, conIges, igesTarde, error, intentos, ts }
+ *   { estado: 'guardada'|'anulada'|'error', archivo, raiz, huella, conIges, igesTarde, error, intentos, ts }
  *   (sin nombres ni importes: esa parte de «dias» la puede leer cualquiera).
  *
  * Es un script aparte: no tiene nada que ver con lector-albaranes.gs, gestor-pines.gs ni conexion-adz.gs.
@@ -109,10 +109,12 @@ function unaNota_(fecha, n, e, iges) {
     // El nº de iGes2 llegó después de guardarla la primera vez: se dice al pie del PDF.
     if (ya.archivo && !ya.conIges && N.conIges) N.igesTarde = ahora_(); else N.igesTarde = ya.igesTarde || '';
     const h = huella_(anulada ? ['anulada', ya.archivo] : [PLANTILLA, N, e.firma]);
-    if (ya.archivo && ya.huella === h && ya.estado !== 'error') return { estado: ya.estado, archivo: ya.archivo, igual: true };
+    // Si se cambió CARPETA_NOTAS_ID, la nota se guarda en la carpeta nueva (la de la carpeta anterior no se toca).
+    const raiz = carpetaNotas_(), otra = !anulada && ya.raiz !== raiz;
+    if (ya.archivo && !otra && ya.huella === h && ya.estado !== 'error') return { estado: ya.estado, archivo: ya.archivo, igual: true };
 
     const nombre = nombreNota_(N, anulada), marca = 'nota-entrega ' + fecha + ' ' + n;
-    let id = ya.archivo || '';
+    let id = otra ? '' : ya.archivo || '';
     if (id && !existe_(id)) id = '';
     if (anulada) {
       // Al deshacer, la app borra la firma: el PDF firmado se deja como está y solo cambia el nombre.
@@ -125,7 +127,7 @@ function unaNota_(fecha, n, e, iges) {
       if (id) Drive.Files.update({ name: nombre, description: marca }, id, pdf, { supportsAllDrives: true });
       else id = Drive.Files.create({ name: nombre, description: marca, parents: [carpeta] }, pdf, { fields: 'id', supportsAllDrives: true }).id;
     }
-    const r = { estado: anulada ? 'anulada' : 'guardada', archivo: id, huella: h, conIges: anulada ? !!ya.conIges : N.conIges, igesTarde: N.igesTarde, error: '', intentos: 0, ts: Date.now() };
+    const r = { estado: anulada ? 'anulada' : 'guardada', archivo: id, raiz: anulada ? ya.raiz || '' : raiz, huella: h, conIges: anulada ? !!ya.conIges : N.conIges, igesTarde: N.igesTarde, error: '', intentos: 0, ts: Date.now() };
     escribirDoc_(ruta, r);
     return r;
   } catch (err) {
