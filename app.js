@@ -1182,12 +1182,12 @@ function htmlDevoluciones(dev) {
     + dev.map(d => `<li>${esc(d.d)} · <b>${fmtQ(Math.abs(d.q))}</b> · ${esc(d.g)} · ${esc(d.c)}${(d.a || []).length ? ' — ' + d.a.map(x => `${esc(x.nombre || '')} (pedido ${esc(x.p)})`).join(', ') : ''}</li>`).join('')
     + '</ul></div>';
 }
-// Resumen → «Notas en Drive» (17/12/2026; maqueta https://claude.ai/artifact/61LZuD2tg9zyeiMovGeQG2). Por ahora, solo oficina «dev».
+// Resumen → «Notas en Drive» (17/12/2026; maqueta https://claude.ai/artifact/61LZuD2tg9zyeiMovGeQG2). Solo oficina.
 // El PDF lo hace y lo guarda el script de Google «Notas de entrega» (cada 10 minutos); aquí solo se lee lo que apunta en
 // dias/{fecha}/notas/{nº cliente} y, en «_pasada», qué clientes guarda. Si una nota firmada falla o se retrasa, se avisa.
 const NOTAS_DESDE = Date.parse('2026-12-17T00:00:00Z'), NOTA_TARDE = 40 * 60000;
 let notas = {}, unsubNotas = null, notasFecha = null;
-const verNotas = () => esOficina() && esDev();
+const verNotas = () => esOficina();
 function suscribirNotas() {
   const quiere = verNotas() && fecha ? fecha : null;
   if (quiere === notasFecha) return;
