@@ -13,7 +13,7 @@
  * ADZ_MODO = pruebas o real. Nunca hay PUT ni DELETE.
  *
  * Pedidos de clientes (PV), 15/12/2026: explorarVentas (solo lectura) y ventas_ (simulación, o pedidos de prueba
- * con VENTAS_MODO = pruebas). enviarVenta_ es el único POST de ventas.
+ * con VENTAS_MODO = pruebas). enviarVenta_ es el único POST de ventas. explorarAlbaranes (17/12/2026): solo lectura.
  *
  * Es un script aparte: no tiene nada que ver con lector-albaranes.gs ni gestor-pines.gs.
  *
@@ -222,6 +222,81 @@ function explorarVentas() {
   console.log('Listo. No se ha creado nada en iGes2. Hoja: ' + libro.getUrl());
 }
 
+/**
+ * Albaranes de venta (AV) · SOLO LECTURA (17/12/2026). No crea ni cambia nada en iGes2 ni en la app.
+ * Responde a lo que hace falta saber antes de crear albaranes desde la app:
+ *   1. ¿Qué campos lleva un AV y dónde guarda el pedido del que viene? (el A38 de prueba, almacén 10)
+ *   2. ¿Cómo van los kilos? Líneas de ventas que ya llevan Peso: si el importe sale de Peso × Precio o de Unidades × Precio.
+ *   3. ¿Cómo son en iGes2 los productos de la última lista que vienen en EK o CAJA?
+ * Deja una hoja nueva en Drive, «Conexión iGes2 · Albaranes · <fecha>». Los datos personales salen como «(oculto)».
+ */
+function explorarAlbaranes() {
+  const DOC = 'A38';
+  const libro = SpreadsheetApp.create('Conexión iGes2 · Albaranes · ' + Utilities.formatDate(new Date(), ZONA_ADZ, 'dd-MM-yyyy HH:mm'));
+  const resumen = [['Qué', 'Resultado']];
+  const apunta = (que, res) => { resumen.push([que, String(res)]); console.log(que + ': ' + res); };
+  const intenta = (que, fn) => { try { return fn(); } catch (e) { apunta(que, 'Error: ' + e.message); return null; } };
+
+  // 1. El albarán de prueba, con todos sus campos (puede haber otro A38 de otro año: manda el más reciente).
+  const av = intenta('Albarán ' + DOC, () => (leer_('/iges2api/api/Ventas', { filters: 'Documento:eq:' + DOC, order: 'FechaHora DESC', limit: 10 }).data || [])
+    .filter(v => v.IDTipoDocumento === 'AV')[0] || null);
+  if (av) {
+    const campos = [['Parte', 'Campo', 'Valor']];
+    const anota = (parte, o) => { const p = planos_(o); Object.keys(p).forEach(k => campos.push([parte, k, ocultar_(k, p[k])])); };
+    anota('Cabecera', av);
+    (av.Lineas || []).forEach((l, i) => anota('Línea ' + (i + 1), l));
+    hoja_(libro, 'Campos de un AV', campos);
+    apunta('Albarán ' + DOC, 'OK · serie ' + av.IDSerie + ' · almacén ' + av.IDAlmacen + ' · fecha ' + av.FechaHora + ' · creado por ' + (av.IDUsuario || '(vacío)') + (/^API/i.test(av.IDUsuario || '') ? ' (por la API: el token puede crear albaranes)' : av.IDUsuario ? ' (a mano, no por la API)' : '') + ' · ' + (av.Lineas || []).length + ' líneas');
+  } else apunta('Albarán ' + DOC, 'No se encontró');
+
+  // 2. Líneas con Peso en albaranes, facturas y pedidos que ya existen.
+  const conPeso = [['Documento', 'Código', 'Producto', 'Unidades', 'UnidadesEnvase', 'PesoUnitario', 'Peso', 'CalcularImporteXPeso', 'FactorConversion', 'Precio', 'ImporteBruto', 'El importe sale de…']];
+  let miradas = 0;
+  ['AV', 'FV', 'PV'].forEach(tipo => intenta('Líneas con peso en ' + tipo, () => {
+    for (let page = 1; page <= 4; page++) {
+      const r = leer_('/iges2api/api/Ventas', { filters: 'IDTipoDocumento:eq:' + tipo, order: 'FechaHora DESC', page: page, limit: POR_PAGINA });
+      (r.data || []).forEach(v => (v.Lineas || []).forEach(l => {
+        miradas++;
+        if (!(Number(l.Peso) > 0) && !Number(l.CalcularImporteXPeso)) return;
+        conPeso.push([v.IDTipoDocumento + ' ' + v.Documento, l.CodigoProducto, l.Titulo, l.Unidades, l.UnidadesEnvase, l.PesoUnitario, l.Peso, l.CalcularImporteXPeso, l.FactorConversion, l.Precio, l.ImporteBruto, origenImporte_(l)]
+          .map(x => x === undefined || x === null ? '' : x));
+      }));
+      if (!r.pagination || !r.pagination.has_more) break;
+    }
+  }));
+  hoja_(libro, 'Líneas con peso', conPeso);
+  const cuenta = {};
+  conPeso.slice(1).forEach(f => { cuenta[f[11]] = (cuenta[f[11]] || 0) + 1; });
+  apunta('Líneas con peso', (conPeso.length - 1) + ' de ' + miradas + ' miradas' + Object.keys(cuenta).map(k => ' · ' + k + ': ' + cuenta[k]).join(''));
+
+  // 3. Productos EK y CAJA de la última lista, con su ficha de iGes2.
+  const dia = intenta('Última lista del día', ultimoDia_);
+  if (dia) {
+    const ps = dia.productos.filter(p => p.um === 'EK' || p.um === 'CAJA').slice(0, 60), fichas = [];
+    ps.forEach(p => {
+      const x = intenta('Producto ' + p.c, () => (leer_('/iges2api/api/Productos', { filters: 'CodigoProducto:eq:' + p.c, limit: 1 }).data || [])[0] || null);
+      const o = { 'Código (lista)': p.c, 'Unidad (lista)': p.um, 'Cantidad (lista)': p.q };
+      if (x) { const f = planos_(x); Object.keys(f).forEach(k => { o[k] = f[k]; }); } else o.Titulo = 'No existe en iGes2';
+      fichas.push(o);
+    });
+    hoja_(libro, 'Productos EK y CAJA', aFilas_(fichas));
+    apunta('Última lista del día', dia.fecha + ' · ' + ps.filter(p => p.um === 'EK').length + ' productos EK · ' + ps.filter(p => p.um === 'CAJA').length + ' productos CAJA');
+  }
+
+  const r = libro.getSheets()[0];
+  r.setName('Resumen');
+  r.getRange(1, 1, resumen.length, 2).setValues(resumen);
+  r.getRange(1, 1, 1, 2).setFontWeight('bold');
+  console.log('Listo. No se ha creado nada en iGes2. Hoja: ' + libro.getUrl());
+}
+// Con qué cantidad cuadra el importe de una línea (con 2 céntimos de margen).
+function origenImporte_(l) {
+  const pr = Number(l.Precio), imp = Number(l.ImporteBruto), cuadra = n => Math.abs(Number(n) * pr - imp) <= 0.02;
+  if (!pr || !imp) return 'sin importe';
+  const u = cuadra(l.Unidades), p = cuadra(l.Peso);
+  return u && p ? 'los dos iguales' : p ? 'Peso × Precio' : u ? 'Unidades × Precio' : 'otra cuenta';
+}
+
 function num_(v) { return String(v).trim().toUpperCase().replace(/^0+(?=.)/, ''); }
 function ocultar_(campo, valor) {
   if (valor === undefined || valor === null || valor === '') return '';
@@ -248,10 +323,10 @@ function ultimoDia_() {
   if (!d) throw new Error('No hay ninguna lista publicada en la app.');
   const lista = k => ((((d.fields[k] || {}).arrayValue || {}).values) || []).map(v => {
     const f = (v.mapValue || {}).fields || {}, o = {};
-    Object.keys(f).forEach(c => { o[c] = f[c].stringValue !== undefined ? f[c].stringValue : f[c].integerValue !== undefined ? f[c].integerValue : ''; });
+    Object.keys(f).forEach(c => { o[c] = f[c].stringValue !== undefined ? f[c].stringValue : f[c].integerValue !== undefined ? f[c].integerValue : f[c].doubleValue !== undefined ? f[c].doubleValue : ''; });
     return o;
   });
-  return { fecha: d.fields.fecha.stringValue, clientes: lista('clientes'), ums: lista('productos').map(p => p.um).filter((u, i, a) => u && a.indexOf(u) === i) };
+  return { fecha: d.fields.fecha.stringValue, clientes: lista('clientes'), productos: lista('productos'), ums: lista('productos').map(p => p.um).filter((u, i, a) => u && a.indexOf(u) === i) };
 }
 
 /* ---------- lectura (solo GET) ---------- */
