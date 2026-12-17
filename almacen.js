@@ -44,7 +44,7 @@ const nuevoVacio = () => ({ prov: '', num: '', fecha: '', modo: 'pegar', texto: 
 let nv = nuevoVacio();
 let fichaErr = '', subiendo = false, borrar = false, guardarT = null, guardarRT = null;
 let lotLocal = {}, lotT = {};                           // lotes que se están escribiendo (ver «lotes y caducidad»)
-let lotMal = false, lotEdit = false, quitarAlb = null;  // marcar campos vacíos · corregir en un terminado · PDF por confirmar
+let lotMal = false, lotEdit = false, quitarAlb = null, albErr = '';  // albErr: aviso del PDF, se ve junto al botón · marcar campos vacíos · corregir en un terminado · PDF por confirmar
 let regMes = '', regProv = '';   // filtros del Registro de entradas
 let el = null;
 
@@ -397,7 +397,7 @@ function errorLotes(p) {
 }
 // Terminado sin los lotes completos (p. ej. los validados antes del 17/12/2026): mira lo guardado, no lo que se escribe.
 const faltanLotes = p => artsDe(p).some((_, i) => recibida(p, i) > 0 && !(((p.lotes || [])[i] || {}).x || []).length);
-function cerrarLotes() { lotMal = false; lotEdit = false; quitarAlb = null; if (sel && terminado(peds[sel])) delete lotLocal[sel]; }
+function cerrarLotes() { lotMal = false; lotEdit = false; quitarAlb = null; albErr = ''; if (sel && terminado(peds[sel])) delete lotLocal[sel]; }
 function irAlLote() { const m = lotMal && el && el.querySelector('.alm-mal'); if (m) { m.scrollIntoView({ block: 'center' }); m.focus({ preventScroll: true }); } }
 const txtLote = x => x.nl ? 'Sin lote' : `Lote ${x.lote}`, txtFe = x => x.nf ? 'Sin fecha' : `Cad. ${fmtFecha(x.fe)}`;
 const txtDespues = p => `Lotes o albarán añadidos después por ${p.despues.nombre || ''} · ${cuando(p.despues.ts)}`;
@@ -434,14 +434,14 @@ function bloqueAlb(p) {
   return `<div class="card veh-form alm-rec-card"><span class="veh-lb">Albarán en PDF <small style="font-weight:400">(opcional)</small></span>
     ${l.map((f, i) => `<div class="alm-pdf"><span>📄 ${esc(f.nombre)}</span><button type="button" class="veh-mini" data-alm-alb-ver="${i}">Ver</button><button type="button" class="veh-mini" data-alm-alb-quitar="${i}" ${quitarAlb === i ? 'style="color:var(--bad)"' : ''} aria-label="Quitar ${esc(f.nombre)}">${quitarAlb === i ? '¿Quitar?' : '✕'}</button></div>`).join('')}
     ${lleno ? '' : `<label class="veh-camara">${subiendo ? 'Subiendo…' : `📎 ${l.length ? 'Adjuntar otro PDF' : 'Adjuntar albarán en PDF'}`}<input type="file" accept="application/pdf,.pdf" id="alm-alb" hidden ${subiendo ? 'disabled' : ''}></label>`}
+    ${albErr ? `<p class="veh-err" role="alert" style="margin:0">⚠ No se adjuntó el PDF. ${esc(albErr)}</p>` : ''}
     <p class="hint" style="margin:0">Si llegó por WhatsApp o correo, guárdalo antes en el teléfono. Máximo 8 MB.</p></div>`;
 }
 async function adjuntarAlb(file) {
   const p = pedRec() || peds[sel], nuevo = pant === 'nuevo'; if (!p || subiendo) return;
-  const fallo = t => { if (nuevo) nv.error = t; else fichaErr = t; };
-  fallo(!/pdf$/i.test(file.type) && !/\.pdf$/i.test(file.name) ? 'Ese archivo no es un PDF.' : file.size > MAX_PDF ? 'El PDF es demasiado grande (máx. 8 MB).'
-    : !nuevo && MODO !== 'real' ? 'Modo prueba: los PDF no se suben a Drive.' : '');
-  if (nuevo ? nv.error : fichaErr) { pintar(); return; }
+  albErr = !/pdf$/i.test(file.type) && !/\.pdf$/i.test(file.name) ? 'Ese archivo no es un PDF.' : file.size > MAX_PDF ? 'El PDF es demasiado grande (máx. 8 MB).'
+    : !nuevo && MODO !== 'real' ? 'Modo prueba: los PDF no se suben a Drive.' : '';
+  if (albErr) { pintar(); return; }
   const blob = new Blob([file], { type: 'application/pdf' }), url = URL.createObjectURL(blob), nombre = String(file.name || 'Albarán.pdf').slice(0, 120);
   if (nuevo) { const id = `local-${Date.now()}`; guardarEnCache(id, url); nv.albs.push({ id, blob, url, nombre }); pintar(); return; }
   subiendo = true; pintar();
@@ -450,7 +450,7 @@ async function adjuntarAlb(file) {
     const f = ctx.firma(), q = peds[p.id] || p;
     await setDoc(doc(db, 'almacen_pedidos', p.id), { albPdf: [...(q.albPdf || []), { id: a.id, nombre, por: f.nombre, ts: f.ts }], ...(terminado(q) ? { despues: f } : {}) }, { merge: true });
     ctx.toast('Albarán guardado');
-  } catch (e) { console.error(e); fichaErr = msgError(e); }
+  } catch (e) { console.error(e); albErr = msgError(e); }
   finally { subiendo = false; pintar(); }
 }
 // Se quita de la ficha; el archivo sigue en Drive.
