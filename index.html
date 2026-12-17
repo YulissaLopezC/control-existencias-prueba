@@ -6,7 +6,7 @@
 <title>Control de Existencias Viña</title>
 <link rel="preconnect" href="https://fonts.googleapis.com">
 <link rel="stylesheet" href="https://fonts.googleapis.com/css2?family=Barlow:wght@400;500;600;700&family=Barlow+Condensed:wght@600;700&family=IBM+Plex+Mono:wght@500&display=swap">
-<link rel="stylesheet" href="styles.css?v=83">
+<link rel="stylesheet" href="styles.css?v=84">
 </head>
 <body>
 <div class="demo-banner" id="demo-banner" hidden>
@@ -123,6 +123,7 @@
 
   <!-- RESUMEN -->
   <section id="v-resumen" class="wrap" hidden>
+    <div class="notas-aviso" id="res-notas-aviso" role="alert" hidden></div>
     <div class="card">
       <span class="lbl">Resumen del día</span>
       <div class="check" id="sumgrid"></div>
@@ -132,6 +133,10 @@
     <div class="card plegable" data-sec="ent" id="res-ent-card" hidden>
       <button type="button" class="pleg-h" aria-expanded="false"><span class="lbl">Entregas del día</span><span class="pleg-n" id="n-ent"></span><span class="car">▾</span></button>
       <div class="pleg-b" id="res-ent"></div>
+    </div>
+    <div class="card plegable" data-sec="notas" id="res-notas-card" hidden>
+      <button type="button" class="pleg-h" aria-expanded="false"><span class="lbl">Notas en Drive</span><span class="pleg-n" id="n-notas"></span><span class="car">▾</span></button>
+      <div class="pleg-b" id="res-notas"></div>
     </div>
     <div class="card plegable" data-sec="chof">
       <button type="button" class="pleg-h" aria-expanded="false"><span class="lbl">Avance por chófer</span><span class="pleg-n" id="n-chof"></span><span class="car">▾</span></button>
@@ -281,6 +286,6 @@
 </div>
 <div class="toast" id="toast" hidden></div>
 
-<script type="module" src="app.js?v=110"></script>
+<script type="module" src="app.js?v=111"></script>
 </body>
 </html>

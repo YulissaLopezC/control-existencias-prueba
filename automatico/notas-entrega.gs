@@ -10,7 +10,8 @@
  *  - Si falla, queda en «error» y se vuelve a intentar en la siguiente pasada.
  * Solo LEE las entregas y los números de iGes2. Lo único que escribe en Firestore es dias/{fecha}/notas/{nº cliente}:
  *   { estado: 'guardada'|'anulada'|'error', archivo, raiz, huella, conIges, igesTarde, error, intentos, ts }
- *   (sin nombres ni importes: esa parte de «dias» la puede leer cualquiera).
+ *   (sin nombres ni importes: esa parte de «dias» la puede leer cualquiera), y dias/{fecha}/notas/_pasada:
+ *   { clientes, ts } = cuándo pasó por última vez y qué clientes guarda. Con eso, Resumen → «Notas en Drive» avisa a oficina.
  *
  * Es un script aparte: no tiene nada que ver con lector-albaranes.gs, gestor-pines.gs ni conexion-adz.gs.
  *
@@ -19,7 +20,7 @@
  *      (Para las primeras pruebas vale una carpeta cualquiera de la cuenta de control.)
  *   2. script.google.com → Proyecto nuevo → llamarlo «Notas de entrega». Pegar este archivo entero y guardar.
  *   3. A la izquierda, Servicios → «+» → Drive API → versión v3 → Añadir (el nombre tiene que quedar «Drive»).
- *   4. Configuración del proyecto (rueda) → zona horaria Madrid, y Propiedades de script → Añadir:
+ *   4. Configuración del proyecto (rueda) → Propiedades de script → Añadir:
  *        CARPETA_NOTAS_ID         = el enlace de la carpeta (o solo su ID)
  *        FIREBASE_SERVICE_ACCOUNT = la misma que tiene el script «Conexión ADZ» (nunca en el repo ni por chat)
  *   5. Ejecutar probarConexion → aceptar permisos → debe decir «Todo listo».
@@ -31,7 +32,7 @@
  */
 
 const FS_NOTAS = 'https://firestore.googleapis.com/v1/projects/control-existencias/databases/(default)/documents';
-const ZONA_NOTAS = 'Europe/Madrid';
+const ZONA_NOTAS = 'Atlantic/Canary'; // la de los chóferes, como en la app
 const EMPRESA = 'Distribuciones Antonio Viña';
 const MESES = ['Enero', 'Febrero', 'Marzo', 'Abril', 'Mayo', 'Junio', 'Julio', 'Agosto', 'Septiembre', 'Octubre', 'Noviembre', 'Diciembre'];
 const PAGO_NOTA = { efectivo: 'Efectivo', talon: 'Talón', datafono: 'Datáfono', transferencia: 'Transferencia', firma: 'Firma (a crédito)' };
@@ -79,13 +80,13 @@ function revisarNotas() {
     for (let i = 0; i <= (repaso ? DIAS_REPASO : 1); i++) {
       const fecha = hoyMas_(-i);
       const ents = listarFs_('dias/' + fecha + '/entregas').filter(x => !solo || solo.indexOf(x.id) >= 0);
-      if (!ents.length) continue;
-      const iges = igesDe_(fecha);
+      const iges = ents.length ? igesDe_(fecha) : [];
       for (const x of ents) {
         if (Date.now() - t0 > MAX_MS) { console.warn('Sin tiempo: sigue en la próxima pasada.'); return; }
         const r = unaNota_(fecha, x.id, x.d, iges);
         if (r.estado === 'error') errores++; else if (!r.igual) hechas++;
       }
+      if (i <= 1) { try { escribirDoc_('dias/' + fecha + '/notas/_pasada', { clientes: solo ? solo.join(',') : 'todos', ts: Date.now() }); } catch (e) { console.warn('_pasada: ' + e.message); } }
     }
     if (repaso) props.setProperty('ULTIMO_REPASO', hoy);
     console.log('Notas guardadas o actualizadas: ' + hechas + ' · con error: ' + errores);
@@ -202,7 +203,7 @@ function htmlNota_(N, firma) {
   const facs = N.facturas.map(f => '<div>Factura ' + escN_(f.num) + (varias ? ' · ' + eur_(f.importe) + (f.forma ? ' · ' + escN_(f.forma) : '') : '') + '</div>').join('');
   const pie = [];
   if (N.igesTarde) pie.push('Nº de pedido de iGes2 añadido el ' + escN_(N.igesTarde) + ', después de la firma. El resto de la nota no ha cambiado por ello.');
-  if (N.corregida) pie.push('Corregida por oficina el ' + Utilities.formatDate(new Date(Number(N.corregida)), ZONA_NOTAS, 'dd/MM/yyyy HH:mm') + '.');
+  if (N.corregida) pie.push('Corregida por oficina el ' + Utilities.formatDate(new Date(N.corregida), ZONA_NOTAS, 'dd/MM/yyyy HH:mm') + '.');
   return '<!doctype html><html lang="es"><head><meta charset="utf-8"><style>@page{size:A4;margin:14mm}body{margin:0;font-family:Arial,Helvetica,sans-serif;font-size:11pt;line-height:1.35;color:#111820}table{width:100%;border-collapse:collapse}</style></head><body>'
     + '<table style="border-bottom:3px solid ' + AZ + ';margin-bottom:16px"><tr><td style="padding-bottom:10px"><div style="font-weight:bold;color:' + AZ + '">' + EMPRESA + '</div><div style="font-size:22pt;font-weight:bold">Nota de entrega</div></td>'
     + '<td style="padding-bottom:10px;text-align:right;vertical-align:bottom">' + dato('Fecha de entrega', fechaN_(N.fecha), 1) + '</td></tr></table>'
@@ -254,7 +255,7 @@ function existe_(id) {
 }
 
 /* ---------- fechas y huella ---------- */
-// Días de calendario de España, a mediodía para que el cambio de hora no salte ninguno.
+// Días de calendario de Canarias, a mediodía para que el cambio de hora no salte ninguno.
 function hoyMas_(d) { const p = Utilities.formatDate(new Date(), ZONA_NOTAS, 'yyyy-MM-dd').split('-').map(Number); return new Date(Date.UTC(p[0], p[1] - 1, p[2] + d, 12)).toISOString().slice(0, 10); }
 const ahora_ = () => Utilities.formatDate(new Date(), ZONA_NOTAS, 'dd/MM/yyyy HH:mm');
 const huella_ = o => Utilities.base64Encode(Utilities.computeDigest(Utilities.DigestAlgorithm.MD5, JSON.stringify(o), Utilities.Charset.UTF_8));
