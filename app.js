@@ -78,7 +78,7 @@ let caja = null, cajaCargando = null;
 function conCaja(fn) {
   if (!yo) return;
   if (caja) { fn(caja); return; }
-  if (!cajaCargando) cajaCargando = import('./cierre.js?v=4').then(m => {
+  if (!cajaCargando) cajaCargando = import('./cierre.js?v=5').then(m => {
     m.initCierre({ yo: () => yo, esOficina: () => esOficina(), fecha: () => fecha, entregas: () => entregas, clientes: () => clientesDia(), chofCli, choferes, esUrgente, nombreDe, colorDe, entregaHecha,
       firma, subirCobro, toast: t => toast(t), refrescar: () => { if (vista() === 'caja') renderCajaV(); } });
     m.eventosCaja($('#caja')); caja = m; return m; })
@@ -97,6 +97,8 @@ function renderAdz() {
     .catch(e => { console.error('adz.js', e); adzCargando = null; });
   adzCargando.then(m => m && m.renderAdz($('#adz')));
 }
+// Kilos de un producto al peso para un pedido de cliente (los apunta Reparto). null si no está pesado del todo.
+const pesoVenta = (pr, a) => { const lv = lleva(pr, a); return lv > 0 && lv === Number(a.q) && piezasPesadas(pr, a) >= Math.round(lv) ? kgCli(pr, a) : null; };
 // Pedidos de clientes a iGes2 (Oficina, ventas.js): solo oficina con marca «dev», mientras se prueba.
 let ventas = null, ventasCargando = null;
 function renderVentas() {
@@ -104,7 +106,7 @@ function renderVentas() {
   sec.hidden = !(esOficina() && esDev());
   if (sec.hidden) return;
   if (ventas) { ventas.renderVentas($('#ventas')); return; }
-  if (!ventasCargando) ventasCargando = import('./ventas.js?v=2').then(m => { m.initVentas({ getFecha: () => fecha, getDia: () => dia, toast: t => toast(t) }); ventas = m; return m; })
+  if (!ventasCargando) ventasCargando = import('./ventas.js?v=3').then(m => { m.initVentas({ getFecha: () => fecha, getDia: () => dia, pesoDe: pesoVenta, toast: t => toast(t) }); ventas = m; return m; })
     .catch(e => { console.error('ventas.js', e); ventasCargando = null; });
   ventasCargando.then(m => m && m.renderVentas($('#ventas')));
 }
@@ -127,16 +129,20 @@ let entCargando = null;
 // Entregas confirmadas del día (dias/fecha/entregas/nº de cliente). Se leen con la sesión iniciada.
 // Una entrega «deshecha» por oficina se guarda con estado 'deshecha' (queda el historial) y cuenta como pendiente.
 let entregas = {}, unsubEnt = null, entFecha = null;
+// Números de iGes2 (pedido y albarán) de cada pedido del día, para el ticket: dias/{fecha}/iges. Los escribe solo el script «Conexión ADZ».
+let iges = [], unsubIges = null;
 function suscribirEntregas() {
   const quiere = yo && fecha ? fecha : null;
   if (quiere === entFecha) return;
   if (unsubEnt) { unsubEnt(); unsubEnt = null; }
-  entregas = {}; entFecha = quiere;
+  if (unsubIges) { unsubIges(); unsubIges = null; }
+  entregas = {}; iges = []; entFecha = quiere;
   if (!quiere) return;
   unsubEnt = onSnapshot(collection(db, 'dias', quiere, 'entregas'), snap => {
     if (entFecha !== quiere) return;
     const m = {}; snap.forEach(x => m[x.id] = x.data()); entregas = m; refreshAll();
   }, e => console.warn('entregas', e)); // sin reglas publicadas solo falla esto; el resto de la app sigue igual
+  unsubIges = onSnapshot(collection(db, 'dias', quiere, 'iges'), snap => { if (entFecha !== quiere) return; const l = []; snap.forEach(x => l.push(x.data())); iges = l; }, e => console.warn('iges', e));
 }
 const entregaHecha = n => { const e = entregas[String(n)]; return e && e.estado !== 'deshecha' ? e : null; };
 // ¿La confirmó otro chófer distinto del que lleva el cliente? (para control de oficina)
@@ -171,7 +177,9 @@ function datosEntrega(n) {
       kg: isEK(pr) ? as.reduce((s, a) => s + kgCli(pr, a), 0) : 0 });
   });
   const ch = chofCli(c.n);
-  return { empresa: 'Distribuciones Antonio Viña', cliente: c.nombre, n: c.n, pedidos: c.pedidos, fecha, chofer: ch && !esUrgente(ch) ? nombreDe(ch) : '', lineas };
+  return { empresa: 'Distribuciones Antonio Viña', cliente: c.nombre, n: c.n, pedidos: c.pedidos, fecha, chofer: ch && !esUrgente(ch) ? nombreDe(ch) : '', lineas,
+    // Mientras son pruebas (serie X), solo lo ve «dev»: así no sale un número de prueba en el ticket de un cliente real.
+    iges: !esDev() ? [] : iges.filter(x => c.pedidos.map(String).includes(String(x.p))).map(x => ({ pedido: x.pedido || '', albaran: x.albaran || '' })) };
 }
 function abrirEntregaCli(n) {
   if (!yo) return;
@@ -202,7 +210,7 @@ function abrirEntregaCli(n) {
       toast('Entrega deshecha: el cliente vuelve a pendiente');
     },
   };
-  if (!entCargando) entCargando = import('./entrega.js?v=12');
+  if (!entCargando) entCargando = import('./entrega.js?v=13');
   entCargando.then(m => m.abrirEntrega(datos, opciones))
     .catch(e => { console.error('entrega.js', e); entCargando = null; toast('No se pudo abrir la confirmación de entrega'); });
 }

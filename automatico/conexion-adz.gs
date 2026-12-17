@@ -443,6 +443,12 @@ function modo_() {
   return ['pruebas', 'real'].indexOf(m) >= 0 ? m : 'simulacion';
 }
 
+// Ficha de un producto en la copia: [proveedor habitual, ID, no comprar, título, se cobra por peso (1/0), unidad].
+const CAMPOS_PROD = 'ID,CodigoProducto,Titulo,IDProveedorHabitual,NoComprar,UnidadMedida,CalcularImporteXPeso';
+function filaProducto_(x) {
+  return [x.IDProveedorHabitual === undefined ? null : x.IDProveedorHabitual, x.ID === undefined ? null : x.ID, x.NoComprar ? 1 : 0, x.Titulo || '',
+    Number(x.CalcularImporteXPeso) ? 1 : 0, String(x.UnidadMedida || '')];
+}
 /** Copia diaria: código de producto → proveedor habitual, y proveedores. */
 function actualizarProductos() {
   const inicio = Date.now();
@@ -450,10 +456,10 @@ function actualizarProductos() {
   let n = 0, completo = false;
   for (let page = 1; page <= 500; page++) {
     if (Date.now() - inicio > 5 * 60 * 1000) break;
-    const r = leer_('/iges2api/api/Productos', { fields: 'ID,CodigoProducto,Titulo,IDProveedorHabitual,NoComprar', page: page, limit: POR_PAGINA });
+    const r = leer_('/iges2api/api/Productos', { fields: CAMPOS_PROD, page: page, limit: POR_PAGINA });
     (r.data || []).forEach(x => {
       if (x.CodigoProducto === undefined || x.CodigoProducto === null) return;
-      prod[String(x.CodigoProducto).trim().toUpperCase()] = [x.IDProveedorHabitual === undefined ? null : x.IDProveedorHabitual, x.ID === undefined ? null : x.ID, x.NoComprar ? 1 : 0, x.Titulo || ''];
+      prod[String(x.CodigoProducto).trim().toUpperCase()] = filaProducto_(x);
       n++;
     });
     if (!r.pagination || !r.pagination.has_more) { completo = true; break; }
@@ -646,34 +652,46 @@ function docDe_(r) {
  *
  * Interruptor propio: la propiedad VENTAS_MODO (ADZ_MODO es solo para los pedidos a proveedores y aquí no influye).
  *   sin poner = simulación: arma el pedido y lo apunta en Firestore (adz_envios, ID «CV-…»); no manda nada.
- *   pruebas   = lo crea en iGes2 con serie X y almacén 10, un pedido cada vez y de hasta 3 líneas.
+ *   pruebas   = lo crea en iGes2 con serie X y almacén 10. La app manda los pedidos de uno en uno («Enviar todos» también).
  * No hay modo real todavía. Al terminar las pruebas, BORRAR la propiedad VENTAS_MODO.
- * Unidades: va la cantidad de la lista tal cual, también en CAJA y EK (decidido el 15/12; ADZ corregirá si hace falta).
+ * Desde el 17/12/2026 (informe de incidencias de ese día):
+ *   - Cliente: nº y nombre de la lista tienen que coincidir con iGes2. Si no, no se manda hasta que oficina diga cuál es
+ *     (se recuerda en Firestore, adz_config/clientes). El nº 517 era Amura en la lista y Super Basket en iGes2.
+ *   - Cantidades: UNIDAD y CAJA van como en la lista (1 caja = 1). EK: piezas en «Unidades» y kilos en «Peso» (obligatorios).
+ *     iGes2 solo cobra por kilo si el producto tiene «CalcularImporteXPeso»; la app avisa de los que no.
+ *   - Sin límite de 3 productos. Un código que no está en la copia diaria se busca en iGes2 al preparar.
+ *   - Paso extra: en iGes2 alguien convierte el pedido en albarán. ventasAlbaranes lo encuentra (las líneas del albarán
+ *     guardan IDCabeceraOrigen = el ID «CV-…» del pedido). Los números quedan en dias/{fecha}/iges/{pedido}, para el ticket.
  * Campos sacados de pedidos de venta reales (explorarVentas): TipoMovimiento 0 y serie con prefijo 0
  * (la A es «0A»; en compras es «1A»). Antes de crear se comprueba que exista la serie «0X».
  * ===================================================================================================== */
-const VENTA = { IDTipoDocumento: 'PV', TipoMovimiento: 0, CodigoSerie: 'X', IDSerie: '0X', IDAlmacen: 10, maxPedidos: 1, maxLineas: 3 };
+const VENTA = { IDTipoDocumento: 'PV', TipoMovimiento: 0, CodigoSerie: 'X', IDSerie: '0X', IDAlmacen: 10, maxPedidos: 1, maxLineas: 300 };
 function modoVentas_() {
   return String(PropertiesService.getScriptProperties().getProperty('VENTAS_MODO') || '').trim().toLowerCase() === 'pruebas' ? 'pruebas' : 'simulacion';
 }
 
 function ventas_(p, quien) {
   if (p.accion === 'ventasPreparar') {
-    const d = datos_(), prod = {};
-    (p.codigos || []).slice(0, 2000).forEach(c => { const k = String(c).trim().toUpperCase(); prod[k] = d.productos[k] ? 1 : null; });
-    return { ok: true, modo: modoVentas_(), clientes: clientesVenta_(), productos: prod, pedido: { serie: VENTA.CodigoSerie, almacen: VENTA.IDAlmacen, maxLineas: VENTA.maxLineas } };
+    const d = datos_(), prod = {}, may = l => (l || []).slice(0, 2000).map(c => String(c).trim().toUpperCase());
+    const cods = may(p.codigos);
+    refrescarProductos_(d, cods.filter(k => !d.productos[k]).concat(may(p.ek).filter(k => d.productos[k] && !d.productos[k][4])));
+    // porPeso: ¿iGes2 cobra ese producto por kilo?
+    cods.forEach(k => { prod[k] = d.productos[k] ? { porPeso: !!d.productos[k][4] } : null; });
+    return { ok: true, modo: modoVentas_(), clientes: clientesVenta_(), equiv: equiv_(), productos: prod, pedido: { serie: VENTA.CodigoSerie, almacen: VENTA.IDAlmacen, maxLineas: VENTA.maxLineas } };
   }
   if (p.accion === 'ventasCatalogo') {
     const pr = datos_().productos;
-    return { ok: true, productos: Object.keys(pr).map(k => [k, pr[k][3] || k]) };
+    return { ok: true, productos: Object.keys(pr).map(k => [k, pr[k][3] || k, pr[k][5] || '']) };
   }
+  if (p.accion === 'ventasCliente') return guardarEquiv_(p, quien);
+  if (p.accion === 'ventasAlbaranes') return buscarAlbaranes_(p);
   if (p.accion === 'ventasVista' || p.accion === 'ventasCrear') {
     const fecha = String(p.fecha || '');
     if (!/^\d{4}-\d{2}-\d{2}$/.test(fecha)) return { ok: false, error: 'Fecha no válida.' };
     const pedidos = (p.pedidos || []).slice(0, 100);
     if (!pedidos.length) return { ok: false, error: 'No hay pedidos.' };
-    const d = datos_(), cli = clientesVenta_();
-    if (p.accion === 'ventasVista') return { ok: true, modo: modoVentas_(), resultados: pedidos.map(x => ({ id: idVenta_(fecha, x.clave), json: armarVenta_(fecha, x, d, cli) })) };
+    const d = datos_(), cli = clientesVenta_(), eq = equiv_();
+    if (p.accion === 'ventasVista') return { ok: true, modo: modoVentas_(), resultados: pedidos.map(x => ({ id: idVenta_(fecha, x.clave), json: armarVenta_(fecha, x, d, cli, eq) })) };
     const m = modoVentas_();
     // La app dice en qué modo estaba al confirmar: si cambió entre medias, no se hace nada.
     if (p.modo && p.modo !== m) return { ok: false, error: 'El modo del script cambió. Pulsa «Actualizar» y vuelve a revisarlo.' };
@@ -683,7 +701,7 @@ function ventas_(p, quien) {
       if ((pedidos[0].lineas || []).filter(l => Number(l.q) > 0).length > VENTA.maxLineas) return { ok: false, error: 'Modo pruebas: como mucho ' + VENTA.maxLineas + ' productos (quita los demás).' };
     }
     const res = pedidos.map(x => {
-      try { return crearVenta_(fecha, x, d, cli, quien, m); }
+      try { return crearVenta_(fecha, x, d, cli, eq, quien, m); }
       catch (err) { return { id: String(x.clave || ''), estado: 'error', error: String(err && err.message ? err.message : err).slice(0, 300) }; }
     });
     return { ok: true, modo: m, resultados: res };
@@ -698,16 +716,95 @@ function idVenta_(fecha, clave) {
   return 'CV-' + fecha.replace(/-/g, '') + '-' + k;
 }
 
-function armarVenta_(fecha, x, d, cli) {
+// Mismo nombre sin contar mayúsculas, tildes, espacios ni signos. Igual que letras() en ventas.js.
+function letras_(t) { return String(t || '').normalize('NFD').replace(/[\u0300-\u036f]/g, '').toUpperCase().replace(/[^A-Z0-9]/g, ''); }
+const claveCli_ = (n, nombre) => num_(n === undefined || n === null ? '' : n) + '|' + letras_(nombre);
+// Clientes que oficina ya aclaró: { 'nº|NOMBRE de la lista': { cod, por, ts } }.
+function equiv_() {
+  const g = leerFs_('adz_config/clientes');
+  try { return g && g.json ? JSON.parse(g.json) : {}; } catch (e) { throw new Error('No se pudo leer la lista de clientes aclarados.'); }
+}
+function guardarEquiv_(p, quien) {
+  const cod = num_(p.cod === undefined || p.cod === null ? '' : p.cod), c = clientesVenta_()[cod];
+  if (!letras_(p.nombre)) return { ok: false, error: 'Falta el nombre del cliente de la lista.' };
+  if (!c || c[1]) return { ok: false, error: 'El cliente ' + (cod || '(vacío)') + ' no existe o está de baja en iGes2.' };
+  const lock = LockService.getScriptLock();
+  lock.waitLock(30000);
+  try {
+    const eq = equiv_();
+    eq[claveCli_(p.n, p.nombre)] = { cod: cod, por: quien.nombre, uid: quien.uid, ts: Date.now() };
+    escribirFs_('adz_config/clientes', { json: JSON.stringify(eq), ts: Date.now() });
+    return { ok: true, equiv: eq };
+  } finally { lock.releaseLock(); }
+}
+// Vuelve a leer en iGes2 unos pocos productos (nuevos, o al peso sin la casilla) y los deja al día en la copia.
+function refrescarProductos_(d, cods) {
+  let cambio = false;
+  cods.filter((k, i) => k && cods.indexOf(k) === i).slice(0, 40).forEach(k => {
+    const x = (leer_('/iges2api/api/Productos', { filters: 'CodigoProducto:eq:' + k, fields: CAMPOS_PROD, limit: 1 }).data || [])
+      .filter(y => String(y.CodigoProducto).trim().toUpperCase() === k)[0];
+    if (!x) return;
+    const f = filaProducto_(x);
+    if (JSON.stringify(f) !== JSON.stringify(d.productos[k])) { d.productos[k] = f; cambio = true; }
+  });
+  if (cambio) DriveApp.getFileById(PropertiesService.getScriptProperties().getProperty('ADZ_DATOS_ID')).setContent(JSON.stringify(d));
+}
+// Números de iGes2 de un pedido, donde los puede leer el ticket del chófer (solo números: ni importes ni líneas).
+function apuntarIges_(fecha, clave, p, pedido, albaran) {
+  escribirFs_('dias/' + fecha + '/iges/' + clave, { p: String(p || clave), pedido: pedido || '', albaran: albaran || '', ts: Date.now() });
+}
+// Busca en iGes2 los albaranes que salieron de los pedidos creados desde la app. Solo lee iGes2.
+function buscarAlbaranes_(p) {
+  const fecha = String(p.fecha || '');
+  if (!/^\d{4}-\d{2}-\d{2}$/.test(fecha)) return { ok: false, error: 'Fecha no válida.' };
+  const faltan = {};
+  (p.pedidos || []).slice(0, 100).forEach(x => { faltan[idVenta_(fecha, x.clave)] = { clave: String(x.clave), p: x.p, alb: [] }; });
+  // Del más nuevo al más antiguo: nadie hace el albarán antes de crear el pedido, así que se para en la víspera.
+  const tope = Utilities.formatDate(new Date(new Date(fecha + 'T12:00:00Z').getTime() - 2 * 86400000), 'UTC', 'yyyy-MM-dd');
+  for (let page = 1; page <= 10; page++) {
+    const r = leer_('/iges2api/api/Ventas', { filters: 'IDTipoDocumento:eq:AV', order: 'FechaHora DESC', page: page, limit: POR_PAGINA }), av = r.data || [];
+    av.forEach(v => (v.Lineas || []).forEach(l => {
+      const f = faltan[String(l.IDCabeceraOrigen || '')];
+      if (f && f.alb.indexOf(String(v.Documento)) < 0) f.alb.push(String(v.Documento));
+    }));
+    if (!av.length || !r.pagination || !r.pagination.has_more || String(av[av.length - 1].FechaHora || '').slice(0, 10) < tope) break;
+  }
+  const res = {};
+  Object.keys(faltan).forEach(id => {
+    const f = faltan[id], ya = leerFs_('adz_envios/' + id);
+    if (!ya || ya.estado !== 'creado') return;
+    const alb = f.alb.sort().join(', ') || ya.albaran || '';
+    if (alb !== (ya.albaran || '')) escribirFs_('adz_envios/' + id, Object.assign({}, ya, { albaran: alb, albaranTs: Date.now() }));
+    apuntarIges_(fecha, f.clave, f.p, ya.documento, alb);
+    res[f.clave] = alb;
+  });
+  return { ok: true, albaranes: res };
+}
+
+// Para los pedidos de la lista y los extras: o coinciden nº y nombre, o lo aclaró oficina. Los creados en la app se eligen de iGes2.
+function comprobarCliente_(x, k, c, eq) {
+  if (x.origen === 'nuevo') return;
+  if (!x.nombre) throw new Error('La app tiene una versión anterior: ciérrala y vuelve a abrirla.');
+  const e = eq[claveCli_(x.n, x.nombre)], n = num_(x.n === undefined || x.n === null ? '' : x.n);
+  if (e ? e.cod === k : (!n || n === k) && letras_(c[0]) === letras_(x.nombre)) return;
+  throw new Error('El cliente de la lista (' + x.nombre + ') no coincide con el ' + k + ' de iGes2 (' + c[0] + '). No se mandó nada.');
+}
+
+function armarVenta_(fecha, x, d, cli, eq) {
   const k = num_(x.cliente === undefined || x.cliente === null ? '' : x.cliente), c = cli[k];
   if (!k || !c) throw new Error('El cliente ' + (k || '(vacío)') + ' no existe en iGes2.');
   if (c[1]) throw new Error('El cliente ' + k + ' está de baja en iGes2.');
+  comprobarCliente_(x, k, c, eq);
   const lineas = (x.lineas || []).map(l => {
     const cod = String(l.c || '').trim().toUpperCase(), q = Number(l.q), info = d.productos[cod];
     if (!cod || !(q > 0)) return null;
     if (!info) throw new Error('El producto ' + cod + ' no existe en iGes2.');
     const o = { ID: Utilities.getUuid(), CodigoProducto: cod, Titulo: info[3] || String(l.d || cod), Unidades: q };
     if (info[1] !== null) o.IDProducto = info[1];
+    if (l.um === 'EK') {
+      if (!(Number(l.kg) > 0)) throw new Error('Faltan los kilos de ' + o.Titulo + '.');
+      o.Peso = Number(l.kg);
+    }
     return o;
   }).filter(Boolean);
   if (!lineas.length) throw new Error('El pedido no tiene líneas.');
@@ -721,14 +818,14 @@ function armarVenta_(fecha, x, d, cli) {
   };
 }
 
-function crearVenta_(fecha, x, d, cli, quien, m) {
+function crearVenta_(fecha, x, d, cli, eq, quien, m) {
   const id = idVenta_(fecha, x.clave), ruta = 'adz_envios/' + id;
   const lock = LockService.getScriptLock();
   lock.waitLock(30000);
   try {
     const ya = leerFs_(ruta);
     if (ya && ya.estado === 'creado') return { id: id, estado: 'creado', documento: ya.documento || '', yaEstaba: true };
-    const cuerpo = armarVenta_(fecha, x, d, cli);
+    const cuerpo = armarVenta_(fecha, x, d, cli, eq);
     const base = {
       tipo: 'PV', modo: m, fecha: fecha, origen: String(x.origen || ''), cliente: String(cuerpo.CodigoClienteProveedor),
       clienteNombre: cli[num_(x.cliente)][0], lineas: cuerpo.Lineas.length, json: JSON.stringify(cuerpo), documento: '', error: '',
@@ -739,6 +836,8 @@ function crearVenta_(fecha, x, d, cli, quien, m) {
       const imp = r && r.ImporteTotal !== undefined && r.ImporteTotal !== null ? Number(r.ImporteTotal) : '';
       guarda({ estado: 'creado', documento: doc, importe: imp, respuesta: JSON.stringify(r).slice(0, 1500) });
       PropertiesService.getScriptProperties().setProperty('ULTIMA_VENTA', id);
+      // Si esto fallara, el pedido ya está creado y guardado: «Buscar albaranes» lo vuelve a apuntar.
+      try { apuntarIges_(fecha, x.clave, x.p, doc, ''); } catch (e) { console.error('iges', e); }
       return { id: id, estado: 'creado', documento: doc, importe: imp };
     };
     // Si un intento anterior falló o se quedó a medias, pudo llegar a crearse: se mira en iGes2 antes de mandar otra vez.
